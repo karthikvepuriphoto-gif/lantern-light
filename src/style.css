@@ -536,3 +536,58 @@ html, body, #app {
 @media (orientation: portrait) and (max-width: 600px) {
   #rotate-overlay { display: flex !important; }
 }
+
+/* Chapter Tabs */
+.chapter-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.chapter-tab {
+  flex: 1;
+  background: rgba(15, 25, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  padding: 7px 12px;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.chapter-tab.active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.25), rgba(56, 189, 248, 0.22));
+  border-color: var(--accent-bright);
+  color: #fff;
+}
+.ch2-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9px;
+  background: linear-gradient(135deg, #34d399, #38bdf8);
+  color: #082f49;
+}
+
+/* Cheap Night Vision Goggles (NVG) green phosphor post-effect */
+.nvg-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  background:
+    repeating-linear-gradient(0deg, rgba(16, 185, 129, 0.08) 0px, rgba(16, 185, 129, 0.08) 2px, transparent 2px, transparent 4px),
+    radial-gradient(circle at 50% 50%, rgba(34, 197, 94, 0.18), rgba(6, 78, 59, 0.56));
+  mix-blend-mode: screen;
+  box-shadow: inset 0 0 90px rgba(4, 30, 18, 0.92);
+}
+
+.nvg-btn { border-color: rgba(52, 211, 153, 0.6); }
+.nvg-btn .action-sub { color: #34d399; }
+.nvg-btn.active { background: rgba(6, 95, 70, 0.85); border-color: #6ee7b7; }
+.drop-btn { border-color: rgba(251, 191, 36, 0.7); }
+.aval-chip { border-color: rgba(248, 113, 113, 0.65); }
+.drop-chip { border-color: rgba(251, 191, 36, 0.55); }
+.rescue-chip { border-color: rgba(52, 211, 153, 0.65); }
+.medal-badge.ch2 { background: linear-gradient(135deg, #38bdf8, #818cf8, #fbbf24); color: #0f172a; }

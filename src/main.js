@@ -4,6 +4,7 @@ import { VarunaTerrain } from "./terrain.js";
 import { RadarSystem } from "./radar.js";
 import { FlightController } from "./flight.js";
 import { SoundEngine } from "./audio.js";
+import { Chapter2System } from "./chapter2.js";
 import { STAGES, TRAINING_LESSONS, SaveStore, getStageClues, getStageRadarSpecs } from "./stages.js";
 
 class LanternLightGame {
@@ -28,6 +29,7 @@ class LanternLightGame {
     this.terrain = new VarunaTerrain(this.scene);
     this.radar = new RadarSystem(this.scene, this.terrain);
     this.flight = new FlightController(this.scene, this.terrain, this.sound);
+    this.ch2 = new Chapter2System(this.scene, this.terrain);
 
     this.lantern2 = null;
     this.lanternRotor = null;
@@ -54,6 +56,13 @@ class LanternLightGame {
     // Stage 4 Storm state
     this.visibilityPct = 100;
     this.windX = 0;
+    this.activeChapterTab = 1;
+    this.nvgEnabled = false;
+    this.dropsCompleted = 0;
+    this.dropScoreBonus = 0;
+    this.rescuedCount = 0;
+    this.avalancheTimeLeft = 42;
+    this.avalancheDist = 210;
 
     // Training state
     this.lessonIndex = 0;
@@ -151,16 +160,37 @@ class LanternLightGame {
     });
   }
 
+  setChapterTab(ch) {
+    this.activeChapterTab = ch;
+    document.getElementById("tab-ch1")?.classList.toggle("active", ch === 1);
+    document.getElementById("tab-ch2")?.classList.toggle("active", ch === 2);
+    this.renderMissionSelect();
+  }
+
   renderMissionSelect() {
     const grid = document.getElementById("mission-grid");
     if (!grid) return;
     const save = SaveStore.load();
+    document.getElementById("ch2-complete-pill")?.classList.toggle("hidden", !save.chapter2Complete);
     grid.innerHTML = "";
 
-    for (const st of STAGES) {
-      const unlocked = SaveStore.isStageUnlocked(st.id, save);
+    const list = this.activeChapterTab === 1
+      ? STAGES.filter((s) => s.chapter === 1)
+      : [
+          {
+            id: "training_ch2",
+            code: "FLIGHT SCHOOL · CH.2",
+            title: "Chapter 2 Skills (L9–11)",
+            shortDesc: "Practice Night Vision (NVG), Parachute Supply Drops, and Avalanche Escape Speed with Capt. Juniper!",
+            isCh2Training: true,
+          },
+          ...STAGES.filter((s) => s.chapter === 2),
+        ];
+
+    for (const st of list) {
+      const unlocked = st.isCh2Training ? true : SaveStore.isStageUnlocked(st.id, save);
       const card = document.createElement("button");
-      card.className = "mission-card" + (st.id === "training" ? " training-card" : "");
+      card.className = "mission-card" + (st.id === "training" || st.isCh2Training ? " training-card" : "");
       card.dataset.stageId = st.id;
       card.disabled = !unlocked;
 
@@ -169,6 +199,8 @@ class LanternLightGame {
         badgeHtml = save.wingsEarned
           ? '<span class="mc-badge wings">WINGS EARNED ★</span>'
           : '<span class="mc-badge start-here">START HERE</span>';
+      } else if (st.isCh2Training) {
+        badgeHtml = '<span class="mc-badge start-here">CH.2 LESSONS</span>';
       } else if (!unlocked) {
         badgeHtml = '<span class="mc-badge locked">🔒 LOCKED</span>';
       } else if (save.medals[st.id]) {
@@ -187,7 +219,13 @@ class LanternLightGame {
         <div class="mc-desc">${st.shortDesc}</div>
       `;
       if (unlocked) {
-        card.addEventListener("click", () => this.startStage(st.id));
+        card.addEventListener("click", () => {
+          if (st.isCh2Training) {
+            this.startStage("training", 8); // Jump directly to Lesson 9 (index 8)!
+          } else {
+            this.startStage(st.id);
+          }
+        });
       }
       grid.appendChild(card);
     }
@@ -255,6 +293,10 @@ class LanternLightGame {
       }
     });
 
+    document.getElementById("tab-ch1")?.addEventListener("click", () => this.setChapterTab(1));
+    document.getElementById("tab-ch2")?.addEventListener("click", () => this.setChapterTab(2));
+    document.getElementById("btn-nvg")?.addEventListener("click", () => this.toggleNvg());
+    document.getElementById("btn-drop")?.addEventListener("click", () => this.triggerSupplyDrop());
     document.getElementById("btn-flares")?.addEventListener("click", () => this.triggerFlares());
     document.getElementById("btn-decoy")?.addEventListener("click", () => this.triggerDecoy());
 
@@ -274,6 +316,8 @@ class LanternLightGame {
       if (this.state === "playing") {
         if (e.code === "KeyF") this.triggerFlares();
         if (e.code === "KeyX") this.triggerDecoy();
+        if (e.code === "KeyN") this.toggleNvg();
+        if (e.code === "KeyG") this.triggerSupplyDrop();
         if (e.code === "KeyP" || e.code === "Escape") this.setPaused(true);
       } else if (this.state === "paused") {
         if (e.code === "KeyP" || e.code === "Escape") this.setPaused(false);
@@ -437,6 +481,8 @@ class LanternLightGame {
   returnToMissionSelect() {
     this.clearHighlight();
     this.terrain.clearRings();
+    this.ch2.clear();
+    this.setNvg(false);
     this.flight.autopilotInput = null;
     this.state = "title";
     this.sound.setEngine(0, false);
@@ -452,12 +498,17 @@ class LanternLightGame {
     document.getElementById("handoff-banner")?.classList.toggle("hidden", id !== "handoff");
   }
 
-  configureStage(stageId, forTitle = false) {
+  configureStage(stageId, forTitle = false, startLessonIdx = 0) {
     const st = STAGES.find((s) => s.id === stageId) || STAGES[1];
     this.currentStage = st;
     this.terrain.applyAtmosphere(st.atmosphere, this.sun, this.hemi);
     this.terrain.setStageProps(st.id);
     this.terrain.clearRings();
+    this.ch2.setupForStage(st.id);
+    this.setNvg(false);
+    this.dropsCompleted = 0;
+    this.dropScoreBonus = 0;
+    this.rescuedCount = 0;
 
     const lms = this.terrain.meta.landmarks;
     const radarSpecs = getStageRadarSpecs(st.id, lms);
@@ -472,8 +523,8 @@ class LanternLightGame {
     this.clueTimer = 0;
     this.missionTime = 0;
 
-    const startX = st.id === "stage3" ? lms.frozenLake.x + 30 : lms.start.x;
-    const startZ = st.id === "stage3" ? 420 : -lms.start.y;
+    const startX = st.id === "stage3" ? lms.frozenLake.x + 30 : (st.id === "stage10" ? lms.frozenLake.x + 15 : lms.start.x);
+    const startZ = st.id === "stage3" ? 420 : (st.id === "stage10" ? 320 : -lms.start.y);
     const startY = Math.max(this.terrain.getHeight(startX, startZ), this.terrain.waterLevel) + 76;
 
     this.flight.safeMode = Boolean(st.safeMode);
@@ -501,13 +552,19 @@ class LanternLightGame {
     // Toggle stage-specific HUD elements
     document.getElementById("heli-health-chip")?.classList.toggle("hidden", !st.escortHeli);
     document.getElementById("vis-chip")?.classList.toggle("hidden", !st.storm);
+    document.getElementById("avalanche-chip")?.classList.toggle("hidden", !st.avalancheEscape);
+    document.getElementById("drop-chip")?.classList.toggle("hidden", !st.hasSupplyDrop || st.id === "training");
+    document.getElementById("rescue-chip")?.classList.toggle("hidden", !st.threeTripRescue);
+    document.getElementById("btn-nvg")?.classList.toggle("hidden", !st.hasNvg);
+    document.getElementById("btn-drop")?.classList.toggle("hidden", !st.hasSupplyDrop);
     document.getElementById("heli-warn-banner")?.classList.add("hidden");
+    document.getElementById("retry-banner")?.classList.add("hidden");
     const dTitle = document.getElementById("decoy-btn-title");
     if (dTitle) dTitle.textContent = st.drawnDecoy ? "PLAN DECOY" : "DECOY WING";
 
     if (!forTitle) {
       if (st.id === "training") {
-        this.startTrainingLesson(0);
+        this.startTrainingLesson(startLessonIdx);
       } else {
         this.clearHighlight();
         this.setClue(0);
@@ -516,9 +573,9 @@ class LanternLightGame {
     }
   }
 
-  startStage(stageId) {
+  startStage(stageId, startLessonIdx = 0) {
     this.sound.unlock();
-    this.configureStage(stageId, false);
+    this.configureStage(stageId, false, startLessonIdx);
     this.state = "playing";
     this.showOnlyScreen("hud");
     this.updateActionButtons();
@@ -574,7 +631,7 @@ class LanternLightGame {
     if (tag) tag.textContent = `LESSON ${lesson.num}/${TRAINING_LESSONS.length}: ${lesson.title}`;
     if (txt) txt.textContent = lesson.prompt;
     if (picker) picker.value = String(idx);
-    gradBtn?.classList.toggle("hidden", lesson.id !== "medals");
+    gradBtn?.classList.toggle("hidden", lesson.id !== "medals" && lesson.id !== "avalanche_speed");
 
     this.setHighlight(lesson.highlight);
     this.sound.speak(lesson.prompt);
@@ -585,7 +642,7 @@ class LanternLightGame {
 
     // Update radio box for training context
     document.getElementById("radio-speaker").textContent = "KESTREL BASE · FLIGHT SCHOOL";
-    document.getElementById("clue-step").textContent = `LESSON ${lesson.num}/8`;
+    document.getElementById("clue-step").textContent = `LESSON ${lesson.num}/${TRAINING_LESSONS.length}`;
     document.getElementById("radio-text").textContent = `Goal: ${lesson.title}`;
 
     const sx = lms.start.x;
@@ -632,6 +689,21 @@ class LanternLightGame {
     } else if (lesson.id === "medals") {
       this.flight.placeAt(lms.frozenLake.x, 105, 520, 0, 100);
       this.lessonSub = { ready: true };
+    } else if (lesson.id === "night_vision") {
+      this.terrain.applyAtmosphere(STAGES.find((s) => s.id === "stage6").atmosphere, this.sun, this.hemi);
+      this.setNvg(false);
+      this.flight.placeAt(lms.frozenLake.x, 95, 560, 0, 100);
+      this.lessonSub = { nvgOn: false };
+    } else if (lesson.id === "supply_drop") {
+      this.terrain.applyAtmosphere(this.currentStage.atmosphere, this.sun, this.hemi);
+      this.setNvg(false);
+      this.ch2.setupTrainingDropZone();
+      this.flight.placeAt(lms.frozenLake.x, 92, 540, 0, 100);
+      this.lessonSub = { dropped: false };
+    } else if (lesson.id === "avalanche_speed") {
+      this.ch2.clear();
+      this.flight.placeAt(lms.frozenLake.x, 95, 580, 0, 100);
+      this.lessonSub = { fastTime: 0 };
     }
   }
 
@@ -700,6 +772,15 @@ class LanternLightGame {
         if (d < 105) {
           this.finishCurrentLesson();
         }
+      }
+    } else if (lesson.id === "night_vision") {
+      if (this.lessonSub.nvgOn) this.finishCurrentLesson();
+    } else if (lesson.id === "supply_drop") {
+      if (this.lessonSub.dropped) this.finishCurrentLesson();
+    } else if (lesson.id === "avalanche_speed") {
+      if (this.flight.throttle >= 0.72 && this.flight.speed >= 85) {
+        this.lessonSub.fastTime = (this.lessonSub.fastTime || 0) + dt;
+        if (this.lessonSub.fastTime >= 1.4) this.finishCurrentLesson();
       }
     }
   }
@@ -789,6 +870,7 @@ class LanternLightGame {
     this.flight.placeAt(cp.x, cp.y, cp.z, cp.yaw, Math.max(cp.fuel, 48));
     this.flight.flaresLeft = Math.max(this.flight.flaresLeft, 2);
     this.radar.reset(true, this.currentStage.decoyUses);
+    if (this.currentStage.avalancheEscape) this.ch2.resetAvalanche(cp.z);
     if (this.currentStage.escortHeli && this.lantern2) {
       this.heliHealth = 100;
       this.heliTrail = [new THREE.Vector3(cp.x, cp.y, cp.z)];
@@ -828,6 +910,40 @@ class LanternLightGame {
       return true;
     }
     return false;
+  }
+
+  setNvg(on) {
+    this.nvgEnabled = Boolean(on);
+    document.getElementById("nvg-overlay")?.classList.toggle("hidden", !this.nvgEnabled);
+    document.getElementById("btn-nvg")?.classList.toggle("active", this.nvgEnabled);
+    const ns = document.getElementById("nvg-state");
+    if (ns) ns.textContent = this.nvgEnabled ? "ON" : "OFF";
+    this.renderer.toneMappingExposure = this.nvgEnabled ? 1.85 : 1.08;
+  }
+
+  toggleNvg() {
+    if (!this.currentStage.hasNvg || this.state !== "playing") return false;
+    this.setNvg(!this.nvgEnabled);
+    this.sound.tone(this.nvgEnabled ? 880 : 440, 0.08, "sine", 0.05);
+    if (this.currentStage.id === "training" && TRAINING_LESSONS[this.lessonIndex]?.id === "night_vision" && this.nvgEnabled) {
+      this.lessonSub.nvgOn = true;
+    }
+    return this.nvgEnabled;
+  }
+
+  triggerSupplyDrop() {
+    if (!this.currentStage.hasSupplyDrop || this.state !== "playing") return false;
+    const fwdVel = new THREE.Vector3(
+      -Math.sin(this.flight.yaw) * this.flight.speed,
+      0,
+      -Math.cos(this.flight.yaw) * this.flight.speed
+    );
+    this.ch2.spawnSupplyCrate(this.flight.pos, fwdVel);
+    this.sound.flarePop();
+    if (this.currentStage.id === "training" && TRAINING_LESSONS[this.lessonIndex]?.id === "supply_drop") {
+      this.lessonSub.dropped = true;
+    }
+    return true;
   }
 
   updateActionButtons() {
@@ -926,21 +1042,29 @@ class LanternLightGame {
 
     const { isNewBest, bestMedal } = SaveStore.recordStageResult(this.currentStage.id, medal);
 
-    const isFinale = this.currentStage.id === "stage5";
-    document.getElementById("res-eyebrow").textContent = isFinale
-      ? "CAMPAIGN COMPLETE · OPERATION LANTERN LIGHT"
-      : `${this.currentStage.code} COMPLETE · ${this.currentStage.title.toUpperCase()}`;
-    document.getElementById("res-heading").textContent = isFinale
-      ? "Varuna Highlands Hero — Sparrow Home Safe!"
-      : "Sparrow Extracted!";
+    const isCh1Finale = this.currentStage.id === "stage5";
+    const isCh2Finale = this.currentStage.id === "stage10";
+    const isFinale = isCh1Finale || isCh2Finale;
+    document.getElementById("res-eyebrow").textContent = isCh2Finale
+      ? "CHAPTER 2 COMPLETE · THE FROZEN FRONTIER"
+      : isCh1Finale
+        ? "CHAPTER 1 COMPLETE · OPERATION LANTERN LIGHT"
+        : `${this.currentStage.code} COMPLETE · ${this.currentStage.title.toUpperCase()}`;
+    document.getElementById("res-heading").textContent = isCh2Finale
+      ? "Chapter 2 Complete — Stronghold Team Home Safe!"
+      : isCh1Finale
+        ? "Varuna Highlands Hero — Sparrow Home Safe!"
+        : "Mission Accomplished!";
 
     const badge = document.getElementById("result-medal");
-    badge.textContent = `${medal} MEDAL`;
-    badge.className = `medal-badge ${medal.toLowerCase()}`;
+    badge.textContent = isCh2Finale ? `CHAPTER 2 COMPLETE ★ · ${medal}` : `${medal} MEDAL`;
+    badge.className = `medal-badge ${isCh2Finale ? "ch2" : medal.toLowerCase()}`;
 
-    document.getElementById("result-summary").textContent = isFinale
-      ? `Celebratory Ending: You outflew Ashfall's summit defenses with custom Decoy Wing routing and brought Sparrow & Lantern 2 home! ${summary}`
-      : summary;
+    document.getElementById("result-summary").textContent = isCh2Finale
+      ? `BIG CELEBRATION: You mastered Night Vision, Glacier Tunnel, Supply Drops, Avalanche Escape, and 3-Trip Stronghold Extraction! ${summary}`
+      : isCh1Finale
+        ? `Chapter 1 Complete! Chapter 2: The Frozen Frontier (Stage 6: Night Watch) is now unlocked! ${summary}`
+        : summary;
 
     document.getElementById("res-time").textContent = this.formatTime(tSec);
     document.getElementById("res-detected").textContent = `${det.toFixed(1)}s`;
@@ -1028,6 +1152,17 @@ class LanternLightGame {
       document.getElementById("heli-warn-banner")?.classList.toggle("hidden", !this.heliExposedNow);
     }
 
+    if (this.currentStage.avalancheEscape) {
+      document.getElementById("hud-aval-time").textContent = `${Math.ceil(this.avalancheTimeLeft)}s`;
+      document.getElementById("hud-aval-dist").textContent = `${Math.max(0, this.avalancheDist)}m`;
+    }
+    if (this.currentStage.id === "stage8") {
+      document.getElementById("hud-drops").textContent = `${this.dropsCompleted}/3`;
+      document.getElementById("hud-wind").textContent = this.windX >= 0 ? `WIND → ${Math.round(this.windX)}` : `WIND ← ${Math.round(-this.windX)}`;
+    }
+    if (this.currentStage.threeTripRescue) {
+      document.getElementById("hud-rescued").textContent = `${this.rescuedCount}/3`;
+    }
     if (this.currentStage.storm) {
       const vp = Math.round(this.visibilityPct);
       document.getElementById("hud-vis-pct").textContent = `${vp}%`;
@@ -1127,9 +1262,25 @@ class LanternLightGame {
         const baseVis = 42 + Math.sin(this.elapsed * 0.4) * 18 + this.terrain.lightningFlash * 35;
         this.visibilityPct = THREE.MathUtils.clamp(baseVis, 22, 95);
         this.scene.fog.density = 0.0021 - (this.visibilityPct / 100) * 0.0008;
+      } else if (this.currentStage.supplyWind) {
+        this.windX = Math.sin(this.elapsed * 0.35) * 11 + 5;
+        this.visibilityPct = 100;
       } else {
         this.windX = 0;
         this.visibilityPct = 100;
+      }
+
+      // Stage 10 dusk-to-night gradual darkening
+      if (this.currentStage.duskToNight && this.sun) {
+        const nightFrac = Math.min(1, this.missionTime / 55);
+        this.sun.intensity = THREE.MathUtils.lerp(2.0, 0.72, nightFrac);
+        if (this.hemi) this.hemi.intensity = THREE.MathUtils.lerp(0.85, 0.45, nightFrac);
+      }
+
+      // Stage 7 Glacier Run emphasized low-alt bonus (up to 4.0x!)
+      if (this.currentStage.glacierBonus && this.flight.agl < 68) {
+        const gMult = 1.0 + ((68 - this.flight.agl) / 68) * 3.0;
+        this.flight.lowAltMult = Math.max(this.flight.lowAltMult, gMult);
       }
 
       this.flight.update(
@@ -1152,13 +1303,49 @@ class LanternLightGame {
           this.updateEscortHeli(dt);
         }
 
+        // Chapter 2 mechanics update (Searchlights, Ice Tunnel/Spires, Supply Crates, Avalanche)
+        const c2 = this.ch2.update(dt, this.elapsed, this.flight.pos, this.windX, this.dropsCompleted);
+        if (c2.searchlightExposed) {
+          this.radar.detection = Math.min(100, this.radar.detection + dt * 36);
+          this.radar.timeDetected += dt;
+          rState.exposed = true;
+          rState.detection = this.radar.detection;
+        }
+        if (c2.tunnelCrash) this.triggerCheckpointRetry("Ice Tunnel Wall Impact");
+        if (c2.spireCrash) this.triggerCheckpointRetry("Ice Spire Impact");
+        if (c2.avalancheCaught) this.triggerCheckpointRetry("Overtaken by Avalanche");
+        this.avalancheTimeLeft = c2.avalancheTimeLeft;
+        this.avalancheDist = c2.avalancheDist;
+
+        for (const ev of c2.crateEvents) {
+          const toast = document.getElementById("drop-toast");
+          if (toast) {
+            toast.textContent = ev.hit ? `${ev.tier}! (${ev.dist}m) +${ev.points}` : `WIDE DROP (${ev.dist}m) — TRY AGAIN`;
+            toast.classList.remove("hidden");
+            setTimeout(() => toast.classList.add("hidden"), 2200);
+          }
+          if (ev.hit && this.currentStage.id === "stage8") {
+            this.dropsCompleted = this.ch2.dropZones.filter((z) => z.completed).length;
+            this.dropScoreBonus += ev.points;
+            this.flight.score += ev.points;
+            this.sound.checkpointChime();
+            if (this.dropsCompleted >= this.ch2.dropZones.length) {
+              this.beginHandoff();
+            } else if (this.clueIndex < this.stageClues.length - 1) {
+              this.setClue(this.dropsCompleted);
+              this.saveCheckpoint(this.dropsCompleted);
+            }
+          }
+        }
+
         if (this.currentStage.id === "training") {
           this.updateTraining(dt, rState);
         } else if (this.state === "playing") {
           const target = this.getCurrentTargetPos();
           const horizDist = Math.hypot(this.flight.pos.x - target.x, this.flight.pos.z - target.z);
           const clue = this.stageClues[this.clueIndex];
-          if (clue && horizDist < clue.radius) {
+          if (clue && !clue.isDropZone && horizDist < clue.radius) {
+            if (clue.tripDone) this.rescuedCount = clue.tripDone;
             if (this.clueIndex < this.stageClues.length - 1) {
               const nextIdx = this.clueIndex + 1;
               this.setClue(nextIdx);

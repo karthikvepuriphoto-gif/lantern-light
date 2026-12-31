@@ -12,6 +12,8 @@
 <body>
   <div id="app">
     <canvas id="game-canvas"></canvas>
+    <!-- Cheap green Night Vision Goggles overlay (Stages 6, 10 & Training L9) -->
+    <div id="nvg-overlay" class="nvg-overlay hidden" aria-hidden="true"></div>
 
     <!-- Portrait orientation prompt (mobile) -->
     <div id="rotate-overlay" class="overlay hidden">
@@ -35,6 +37,10 @@
           </div>
         </div>
 
+        <div class="chapter-tabs">
+          <button id="tab-ch1" class="chapter-tab active" data-chapter="1">Chapter 1: Varuna Rescue (1–5)</button>
+          <button id="tab-ch2" class="chapter-tab" data-chapter="2">Chapter 2: The Frozen Frontier (6–10) <span id="ch2-complete-pill" class="ch2-pill hidden">COMPLETE ★</span></button>
+        </div>
         <div id="mission-grid" class="mission-grid"></div>
 
         <div class="title-quick-settings">
@@ -89,6 +95,23 @@
             <span class="stat-label">LANTERN 2</span>
             <div class="bar-track"><div id="hud-heli-bar" class="bar-fill heli-fill"></div></div>
             <span id="hud-heli-pct" class="stat-mini">100%</span>
+          </div>
+          <!-- Stage 9 Avalanche Timer Chip -->
+          <div id="avalanche-chip" class="stat-chip aval-chip hidden">
+            <span class="stat-label">AVALANCHE</span>
+            <span id="hud-aval-time" class="stat-val">42s</span>
+            <span id="hud-aval-dist" class="stat-mini">210m</span>
+          </div>
+          <!-- Stage 8 Supply Drop Chip -->
+          <div id="drop-chip" class="stat-chip drop-chip hidden">
+            <span class="stat-label">DROPS</span>
+            <span id="hud-drops" class="stat-val">0/3</span>
+            <span id="hud-wind" class="stat-mini">WIND →</span>
+          </div>
+          <!-- Stage 10 3-Trip Rescue Chip -->
+          <div id="rescue-chip" class="stat-chip rescue-chip hidden">
+            <span class="stat-label">RESCUED</span>
+            <span id="hud-rescued" class="stat-val">0/3</span>
           </div>
           <!-- Stage 4 Visibility Chip -->
           <div id="vis-chip" class="stat-chip vis-chip hidden">
@@ -160,6 +183,7 @@
         <div id="heli-warn-banner" class="alert-banner sam-warning hidden">⚠ LANTERN 2 EXPOSED TO RADAR — BLIND OR DISTRACT!</div>
         <div id="sam-banner" class="alert-banner sam-warning hidden">⚠ SAM LOCK — DUCK BEHIND RIDGE OR DROP FLARES!</div>
         <div id="terrain-banner" class="alert-banner terrain-warning hidden">PULL UP · TERRAIN</div>
+        <div id="drop-toast" class="checkpoint-toast hidden">BULLSEYE DROP!</div>
         <div id="checkpoint-toast" class="checkpoint-toast hidden">CHECKPOINT SAVED</div>
       </div>
 
@@ -178,6 +202,14 @@
         </div>
 
         <div class="action-cluster">
+          <button id="btn-nvg" class="action-btn nvg-btn hidden">
+            <span class="action-title">NIGHT VIS</span>
+            <span id="nvg-state" class="action-sub">OFF</span>
+          </button>
+          <button id="btn-drop" class="action-btn drop-btn hidden">
+            <span class="action-title">SUPPLY</span>
+            <span id="drop-sub" class="action-sub">DROP</span>
+          </button>
           <button id="btn-flares" class="action-btn flare-btn">
             <span class="action-title">FLARES</span>
             <span id="flare-count" class="action-sub">4</span>
