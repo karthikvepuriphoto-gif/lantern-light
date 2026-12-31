@@ -6,9 +6,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%230b1320' stroke='%23f59e0b' stroke-width='3'/%3E%3Cpolygon points='16,6 24,24 16,19 8,24' fill='%23fbbf24'/%3E%3C/svg%3E" />
-  <title>Operation Lantern Light — Stage 1: Whiteout Valley</title>
-  <script type="module" crossorigin src="./assets/index-CMzhZseQ.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-bacKrgwC.css">
+  <title>Operation Lantern Light — Flight School &amp; Stages 1–5</title>
+  <script type="module" crossorigin src="./assets/index-Ct9Gkct_.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-C9UCaATL.css">
 </head>
 <body>
   <div id="app">
@@ -23,19 +23,20 @@
       </div>
     </div>
 
-    <!-- Title Screen -->
+    <!-- Mission Select / Title Screen -->
     <div id="title-screen" class="overlay">
-      <div class="title-panel">
-        <div class="mission-eyebrow">STAGE 1 · VARUNA HIGHLANDS</div>
-        <h1 class="game-title">OPERATION <span>LANTERN LIGHT</span></h1>
-        <p class="mission-subtitle">Whiteout Valley — Fly <strong>Kestrel 1</strong> low through Tsering Gap, hide in radar shadows behind ridges, follow <strong>Sparrow's</strong> radio clues, and mark the orange smoke for <strong>Lantern 2</strong>.</p>
-
-        <div id="best-medal-banner" class="best-medal-banner hidden"></div>
-
-        <div class="title-actions">
-          <button id="btn-launch" class="btn-primary">Launch Mission</button>
-          <button id="btn-tilt-perm" class="btn-secondary">Enable Tilt Steering</button>
+      <div class="mission-select-panel">
+        <div class="ms-header">
+          <div>
+            <div class="mission-eyebrow">VARUNA HIGHLANDS · RESCUE CAMPAIGN</div>
+            <h1 class="game-title">OPERATION <span>LANTERN LIGHT</span></h1>
+          </div>
+          <div class="ms-header-actions">
+            <button id="btn-tilt-perm" class="btn-secondary btn-compact">Enable Tilt</button>
+          </div>
         </div>
+
+        <div id="mission-grid" class="mission-grid"></div>
 
         <div class="title-quick-settings">
           <label class="setting-pill">
@@ -55,11 +56,7 @@
             <input id="title-voice" type="checkbox" />
             <span>Radio Voice</span>
           </label>
-        </div>
-
-        <div class="controls-hint">
-          <span><strong>Desktop:</strong> W/S or ↑/↓ Pitch · A/D or ←/→ Turn · Shift/Q Throttle · F Flares · X Decoy · P Pause</span>
-          <span><strong>iPad / Phone:</strong> Tilt or Left Stick + Right Throttle</span>
+          <span class="controls-inline">Desktop: W/A/S/D · Shift/Q Throttle · F Flares · X Decoy · P Pause</span>
         </div>
       </div>
 
@@ -72,7 +69,7 @@
       <div class="hud-top">
         <div class="hud-group hud-left-stats">
           <div class="stat-chip">
-            <span class="stat-label">ALT AGL</span>
+            <span class="stat-label">ALT</span>
             <span id="hud-agl" class="stat-val">80m</span>
           </div>
           <div class="stat-chip">
@@ -85,8 +82,20 @@
             <span id="hud-fuel-pct" class="stat-mini">100%</span>
           </div>
           <div class="stat-chip mult-chip">
-            <span class="stat-label">LOW-ALT</span>
+            <span class="stat-label">LOW</span>
             <span id="hud-mult" class="stat-val">1.0x</span>
+          </div>
+          <!-- Stage 2 Helicopter Hull Chip -->
+          <div id="heli-health-chip" class="stat-chip heli-chip hidden">
+            <span class="stat-label">LANTERN 2</span>
+            <div class="bar-track"><div id="hud-heli-bar" class="bar-fill heli-fill"></div></div>
+            <span id="hud-heli-pct" class="stat-mini">100%</span>
+          </div>
+          <!-- Stage 4 Visibility Chip -->
+          <div id="vis-chip" class="stat-chip vis-chip hidden">
+            <span class="stat-label">VIS</span>
+            <div class="bar-track"><div id="hud-vis-bar" class="bar-fill vis-fill"></div></div>
+            <span id="hud-vis-pct" class="stat-mini">45%</span>
           </div>
         </div>
 
@@ -116,6 +125,32 @@
         </div>
       </div>
 
+      <!-- Captain Juniper Instructor Panel (Training + Stage Opening Tip) -->
+      <div id="juniper-panel" class="juniper-panel hidden">
+        <div class="juniper-avatar" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="40" height="40">
+            <circle cx="24" cy="24" r="22" fill="#1e3a5f" stroke="#fbbf24" stroke-width="2.5"/>
+            <path d="M12 22 C12 13 36 13 36 22 L36 26 L12 26 Z" fill="#e2e8f0"/>
+            <rect x="14" y="18" width="20" height="8" rx="4" fill="#f59e0b"/>
+            <circle cx="24" cy="31" r="6" fill="#fed7aa"/>
+            <path d="M14 42 C16 35 32 35 34 42" fill="#0f766e"/>
+            <polygon points="24,10 27,14 21,14" fill="#fbbf24"/>
+          </svg>
+        </div>
+        <div class="juniper-body">
+          <div class="juniper-head">
+            <span class="juniper-name">CAPT. JUNIPER</span>
+            <span id="juniper-lesson-tag" class="juniper-tag">LESSON 1/8</span>
+            <div id="training-controls" class="training-controls hidden">
+              <select id="lesson-picker" class="lesson-picker" aria-label="Jump to lesson"></select>
+              <button id="btn-skip-lesson" class="btn-mini">Skip</button>
+              <button id="btn-graduate" class="btn-mini btn-grad hidden">Graduate ★</button>
+            </div>
+          </div>
+          <div id="juniper-text" class="juniper-text">Welcome to Flight School!</div>
+        </div>
+      </div>
+
       <!-- Center Alerts & Radar Stealth Meter -->
       <div class="hud-center-alerts">
         <div id="stealth-pill" class="stealth-pill shadow">
@@ -123,6 +158,7 @@
           <div class="detect-track"><div id="detect-bar" class="detect-fill"></div></div>
         </div>
         <div id="decoy-banner" class="alert-banner decoy-active hidden">DECOY WING ACTIVE — RADARS DISTRACTED (<span id="decoy-timer">20</span>s)</div>
+        <div id="heli-warn-banner" class="alert-banner sam-warning hidden">⚠ LANTERN 2 EXPOSED TO RADAR — BLIND OR DISTRACT!</div>
         <div id="sam-banner" class="alert-banner sam-warning hidden">⚠ SAM LOCK — DUCK BEHIND RIDGE OR DROP FLARES!</div>
         <div id="terrain-banner" class="alert-banner terrain-warning hidden">PULL UP · TERRAIN</div>
         <div id="checkpoint-toast" class="checkpoint-toast hidden">CHECKPOINT SAVED</div>
@@ -148,20 +184,35 @@
             <span id="flare-count" class="action-sub">4</span>
           </button>
           <button id="btn-decoy" class="action-btn decoy-btn">
-            <span class="action-title">DECOY WING</span>
+            <span class="action-title" id="decoy-btn-title">DECOY WING</span>
             <span id="decoy-count" class="action-sub">1 USE</span>
           </button>
           <div class="throttle-wrap">
             <span class="throttle-label">THR</span>
-            <input id="touch-throttle" type="range" min="0" max="100" value="48" orient="vertical" />
+            <input id="touch-throttle" type="range" min="0" max="100" value="52" orient="vertical" />
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 5 Finger-Drawn Decoy Route Mini-Map Modal -->
+    <div id="decoy-map-modal" class="overlay hidden">
+      <div class="modal-panel map-panel">
+        <div class="mission-eyebrow">STAGE 5 · TACTICAL DECOY ROUTING</div>
+        <h2>Trace Decoy Wing Route</h2>
+        <p class="map-help">Draw a path with your finger or mouse to pull Ashfall radars away from your approach!</p>
+        <canvas id="decoy-map-canvas" width="360" height="240"></canvas>
+        <div class="modal-actions">
+          <button id="btn-launch-route" class="btn-primary" disabled>Launch Decoys</button>
+          <button id="btn-clear-route" class="btn-secondary">Clear Path</button>
+          <button id="btn-cancel-route" class="btn-secondary">Cancel</button>
         </div>
       </div>
     </div>
 
     <!-- Handoff Banner -->
     <div id="handoff-banner" class="handoff-banner hidden">
-      <div class="handoff-badge">LZ MARKED · LANTERN 2 INBOUND</div>
+      <div class="handoff-badge" id="handoff-badge">LZ MARKED · LANTERN 2 INBOUND</div>
       <div id="handoff-text">Sparrow located! Rescue helicopter Lantern 2 swooping in for extraction...</div>
     </div>
 
@@ -176,7 +227,7 @@
     <!-- Pause Menu -->
     <div id="pause-screen" class="overlay hidden">
       <div class="modal-panel">
-        <h2>Mission Paused</h2>
+        <h2 id="pause-title">Mission Paused</h2>
         <div class="settings-list">
           <label class="setting-row">
             <span>Controls Sensitivity</span>
@@ -201,28 +252,29 @@
             </div>
           </label>
           <label class="setting-row">
-            <span>Sparrow Radio Voice</span>
+            <span>Radio &amp; Instructor Voice</span>
             <input id="pause-voice" type="checkbox" />
           </label>
         </div>
         <div class="modal-actions">
           <button id="btn-resume" class="btn-primary">Resume Flight</button>
           <button id="btn-retry-cp" class="btn-secondary">Restart Checkpoint</button>
-          <button id="btn-restart-full" class="btn-secondary">Restart Stage 1</button>
+          <button id="btn-restart-full" class="btn-secondary">Restart Mission</button>
+          <button id="btn-pause-menu" class="btn-secondary">Mission Select</button>
         </div>
         <a class="suggest-link inline-suggest" href="https://form.jotform.com/263634198988074" target="_blank" rel="noopener noreferrer">Suggest an idea</a>
       </div>
     </div>
 
-    <!-- Results Screen -->
+    <!-- Results / Graduation Screen -->
     <div id="results-screen" class="overlay hidden">
       <div class="modal-panel results-panel">
-        <div class="mission-eyebrow">STAGE 1 COMPLETE · WHITEOUT VALLEY</div>
-        <h2>Sparrow Extracted!</h2>
+        <div id="res-eyebrow" class="mission-eyebrow">STAGE COMPLETE</div>
+        <h2 id="res-heading">Mission Complete!</h2>
         <div id="result-medal" class="medal-badge gold">GOLD MEDAL</div>
-        <p id="result-summary" class="result-summary">Ghost of the Highlands — clean stealth run!</p>
+        <p id="result-summary" class="result-summary"></p>
 
-        <div class="results-grid">
+        <div id="results-grid" class="results-grid">
           <div class="res-cell"><span class="res-lbl">Time Taken</span><strong id="res-time">0:00</strong></div>
           <div class="res-cell"><span class="res-lbl">Time Detected</span><strong id="res-detected">0.0s</strong></div>
           <div class="res-cell"><span class="res-lbl">Fuel Remaining</span><strong id="res-fuel">0%</strong></div>
@@ -232,8 +284,9 @@
         <div id="res-best-note" class="res-best-note"></div>
 
         <div class="modal-actions">
-          <button id="btn-play-again" class="btn-primary">Fly Stage 1 Again</button>
-          <button id="btn-back-title" class="btn-secondary">Title Screen</button>
+          <button id="btn-next-stage" class="btn-primary">Next Mission</button>
+          <button id="btn-play-again" class="btn-secondary">Fly Again</button>
+          <button id="btn-back-title" class="btn-secondary">Mission Select</button>
         </div>
       </div>
     </div>

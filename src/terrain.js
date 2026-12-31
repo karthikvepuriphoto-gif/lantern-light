@@ -29,11 +29,28 @@ export class VarunaTerrain {
 
     this.terrainMesh = null;
     this.waterMesh = null;
+    this.skyMat = null;
     this.clouds = [];
     this.smokeParticles = [];
+    this.smokeOrigin = new THREE.Vector3();
+    this.canopyMesh = null;
+    this.flareCoreMesh = null;
     this.flareLight = null;
     this.textures = {};
     this.quality = "high";
+
+    // Stage-specific dynamic props
+    this.stagePropsGroup = new THREE.Group();
+    this.scene.add(this.stagePropsGroup);
+    this.ringsGroup = new THREE.Group();
+    this.scene.add(this.ringsGroup);
+    this.activeRings = [];
+
+    // Stage 4 Snowstorm particles & lightning
+    this.snowPoints = null;
+    this.snowEnabled = false;
+    this.lightningTimer = 4.0;
+    this.lightningFlash = 0;
   }
 
   async load() {
@@ -70,7 +87,6 @@ export class VarunaTerrain {
     this.textures = { diffuse, normal, rough };
   }
 
-  // Three.js (x, z) -> height y. Blender (X, Y) maps to Three (x=X, z=-Y)
   getHeight(x, z) {
     const bx = x;
     const by = -z;
@@ -91,7 +107,6 @@ export class VarunaTerrain {
     return h0 * (1 - ty) + h1 * ty;
   }
 
-  // True terrain occlusion check between two 3D points
   hasLineOfSight(ax, ay, az, bx, by, bz, steps = 20) {
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
@@ -114,6 +129,7 @@ export class VarunaTerrain {
     this.buildSkyAndWater();
     this.buildLandmarks();
     this.buildCloudBanks(quality);
+    this.buildSnowSystem();
   }
 
   rebuildQuality(quality) {
@@ -126,6 +142,139 @@ export class VarunaTerrain {
       this.terrainMesh = null;
     }
     this.buildTerrainMesh(quality);
+  }
+
+  applyAtmosphere(atmo, sunLight, hemiLight) {
+    if (this.skyMat) {
+      this.skyMat.uniforms.uTop.value.setHex(atmo.skyTop);
+      this.skyMat.uniforms.uMid.value.setHex(atmo.skyMid);
+      this.skyMat.uniforms.uHorizon.value.setHex(atmo.skyHorizon);
+      this.skyMat.uniforms.uSunDir.value.set(...atmo.sunPos).normalize();
+    }
+    if (this.scene.fog) {
+      this.scene.fog.color.setHex(atmo.fogColor);
+      this.scene.fog.density = atmo.fogDensity;
+    }
+    if (sunLight) {
+      sunLight.color.setHex(atmo.sunColor);
+      sunLight.intensity = atmo.sunIntensity;
+      sunLight.position.set(...atmo.sunPos);
+    }
+    if (hemiLight) {
+      hemiLight.color.setHex(atmo.hemiSky);
+      hemiLight.groundColor.setHex(atmo.hemiGround);
+      hemiLight.intensity = atmo.hemiIntensity;
+    }
+  }
+
+  setSmokePosition(x, z) {
+    const y = this.getHeight(x, z);
+    this.smokeOrigin.set(x, y, z);
+    if (this.canopyMesh) this.canopyMesh.position.set(x, y + 0.5, z);
+    if (this.flareCoreMesh) this.flareCoreMesh.position.set(x + 5, y + 1.5, z + 2);
+    if (this.flareLight) this.flareLight.position.set(x + 5, y + 8, z + 2);
+    for (const s of this.smokeParticles) {
+      s.userData.baseX = x + 5;
+      s.userData.baseY = y + 2;
+      s.userData.baseZ = z + 2;
+    }
+  }
+
+  setStageProps(stageId) {
+    // Clear previous stage-specific props
+    while (this.stagePropsGroup.children.length > 0) {
+      this.stagePropsGroup.remove(this.stagePropsGroup.children[0]);
+    }
+    this.snowEnabled = stageId === "stage4";
+    if (this.snowPoints) this.snowPoints.visible = this.snowEnabled;
+
+    const lms = this.meta.landmarks;
+    // Reset smoke to default Sparrow site unless overridden
+    if (stageId === "stage5") {
+      this.setSmokePosition(45, -690);
+    } else if (stageId === "training") {
+      this.setSmokePosition(lms.twinPeaks.x - 15, 220);
+    } else {
+      this.setSmokePosition(lms.sparrowSite.x, -lms.sparrowSite.y);
+    }
+
+    // Stage 2: Green Extraction Zone Beacon at Southern Valley Mouth
+    if (stageId === "stage2") {
+      const ex = lms.start.x;
+      const ez = 740;
+      const ey = Math.max(this.getHeight(ex, ez), this.waterLevel) + 12;
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(32, 2.2, 10, 32),
+        new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.78 })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(ex, ey, ez);
+      this.stagePropsGroup.add(ring);
+
+      const pillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(10, 26, 130, 16, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending })
+      );
+      pillar.position.set(ex, ey + 65, ez);
+      this.stagePropsGroup.add(pillar);
+    }
+
+    // Stage 3: Two dramatic Stone Canyon Arches to fly under!
+    if (stageId === "stage3") {
+      const archMat = new THREE.MeshStandardMaterial({ color: 0x7c7874, roughness: 0.88, metalness: 0.05 });
+      const archSpecs = [
+        { x: lms.twinPeaks.x + 28, z: -20, radius: 74, tube: 11 },
+        { x: lms.ropeBridge.x - 18, z: -360, radius: 72, tube: 11 },
+      ];
+      for (const a of archSpecs) {
+        const ay = Math.max(this.getHeight(a.x, a.z), this.waterLevel) + 14;
+        const arch = new THREE.Mesh(new THREE.TorusGeometry(a.radius, a.tube, 8, 22, Math.PI), archMat);
+        arch.position.set(a.x, ay, a.z);
+        this.stagePropsGroup.add(arch);
+
+        // Subtle golden guide chevron under the arch
+        const guide = new THREE.Mesh(
+          new THREE.TorusGeometry(26, 1.4, 8, 24),
+          new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.55 })
+        );
+        guide.position.set(a.x, ay + 34, a.z);
+        this.stagePropsGroup.add(guide);
+      }
+    }
+  }
+
+  // Training Golden Rings
+  setRings(positions) {
+    this.clearRings();
+    const ringGeo = new THREE.TorusGeometry(24, 1.8, 10, 28);
+    for (const p of positions) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.9 });
+      const mesh = new THREE.Mesh(ringGeo, mat);
+      mesh.position.set(p.x, p.y, p.z);
+      this.ringsGroup.add(mesh);
+      this.activeRings.push({ mesh, pos: new THREE.Vector3(p.x, p.y, p.z), passed: false });
+    }
+  }
+
+  clearRings() {
+    while (this.ringsGroup.children.length > 0) {
+      this.ringsGroup.remove(this.ringsGroup.children[0]);
+    }
+    this.activeRings.length = 0;
+  }
+
+  checkRingPass(jetPos) {
+    let newlyPassed = 0;
+    for (const r of this.activeRings) {
+      if (r.passed) continue;
+      if (jetPos.distanceTo(r.pos) < 42) {
+        r.passed = true;
+        r.mesh.material.color.setHex(0x34d399);
+        r.mesh.material.opacity = 0.35;
+        newlyPassed++;
+      }
+    }
+    return { newlyPassed, totalPassed: this.activeRings.filter((r) => r.passed).length, total: this.activeRings.length };
   }
 
   buildTerrainMesh(quality) {
@@ -152,7 +301,6 @@ export class VarunaTerrain {
     for (let i = 0; i < pos.count; i++) {
       const y = pos.getY(i);
       const ny = norm.getY(i);
-      // Alpine snow on ledges, valley shoulders & high peaks; steep granite cliffs stay bare rock
       let snowMask = THREE.MathUtils.smoothstep(ny, 0.50, 0.74);
       const altBoost = THREE.MathUtils.smoothstep(y, 115, 290) * 0.62;
       snowMask = THREE.MathUtils.clamp(snowMask + altBoost, 0, 1);
@@ -193,7 +341,6 @@ export class VarunaTerrain {
           "#include <map_fragment>",
           `#ifdef USE_MAP
             vec4 sampledDiffuseColor = texture2D( map, vMapUv );
-            // Blend Poly Haven granite cliff texture with crisp alpine snow where vSnow is high
             vec3 snowCol = vec3(0.93, 0.96, 1.0);
             diffuseColor.rgb *= mix(sampledDiffuseColor.rgb, snowCol, smoothstep(0.25, 0.85, vSnow));
           #endif`
@@ -205,9 +352,8 @@ export class VarunaTerrain {
   }
 
   buildSkyAndWater() {
-    // Sky dome with low golden sun gradient
     const skyGeo = new THREE.SphereGeometry(2600, 24, 16);
-    const skyMat = new THREE.ShaderMaterial({
+    this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
@@ -240,10 +386,8 @@ export class VarunaTerrain {
         }
       `,
     });
-    const sky = new THREE.Mesh(skyGeo, skyMat);
-    this.scene.add(sky);
+    this.scene.add(new THREE.Mesh(skyGeo, this.skyMat));
 
-    // Glacial river water plane
     const waterGeo = new THREE.PlaneGeometry(this.worldSize * 0.95, this.worldSize * 0.95, 1, 1);
     waterGeo.rotateX(-Math.PI / 2);
     const waterMat = new THREE.MeshStandardMaterial({
@@ -261,7 +405,7 @@ export class VarunaTerrain {
   buildLandmarks() {
     const lms = this.meta.landmarks;
 
-    // 1. Frozen Lake (Landmark 1)
+    // 1. Frozen Lake
     const lakePos = this.toThreePos(lms.frozenLake);
     const iceGeo = new THREE.CircleGeometry(108, 36);
     iceGeo.rotateX(-Math.PI / 2);
@@ -278,7 +422,6 @@ export class VarunaTerrain {
     iceMesh.position.set(lakePos.x, this.waterLevel + 0.45, lakePos.z);
     this.scene.add(iceMesh);
 
-    // Add a few angular ice ridges around the frozen lake
     const ridgeMat = new THREE.MeshStandardMaterial({ color: 0xe6f4ff, roughness: 0.18, metalness: 0.15 });
     for (let i = 0; i < 10; i++) {
       const ang = (i / 10) * Math.PI * 2;
@@ -289,9 +432,7 @@ export class VarunaTerrain {
       this.scene.add(floe);
     }
 
-    // 2. Twin Peaks are sculpted directly into the eroded heightmap (flanking snowy spires at Y=-120)
-
-    // 3. Broken Rope Bridge across Ironveil Gorge (Landmark 3)
+    // 3. Broken Rope Bridge across Ironveil Gorge
     const br = lms.ropeBridge;
     const bz = -br.y;
     const by = br.h;
@@ -299,7 +440,6 @@ export class VarunaTerrain {
     const ropeMat = new THREE.MeshStandardMaterial({ color: 0x9c825e, roughness: 0.9 });
     const bridgeGroup = new THREE.Group();
 
-    // Two canyon towers
     for (const tx of [br.leftX, br.rightX]) {
       const th = this.getHeight(tx, bz);
       for (const dz of [-4.5, 4.5]) {
@@ -312,19 +452,16 @@ export class VarunaTerrain {
       bridgeGroup.add(beam);
     }
 
-    // Intact left & right walkway planks, broken gap in center with dangling sections
     const span = br.rightX - br.leftX;
     const planks = 26;
     for (let i = 0; i < planks; i++) {
       const t = i / (planks - 1);
-      // Leave broken gap between 0.40 and 0.60
       if (t > 0.40 && t < 0.60) continue;
       const px = br.leftX + span * t;
       const sag = Math.sin(t * Math.PI) * 7.5;
       const plank = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.7, 9.2), woodMat);
       let py = by + 6 - sag;
       let rotZ = 0;
-      // Broken edges droop down into the canyon!
       if (t >= 0.30 && t <= 0.40) {
         const droop = (t - 0.30) / 0.10;
         py -= droop * 14;
@@ -339,7 +476,6 @@ export class VarunaTerrain {
       bridgeGroup.add(plank);
     }
 
-    // Broken suspension cables
     for (const dz of [-4.2, 4.2]) {
       const leftPts = [
         new THREE.Vector3(br.leftX, by + 18, bz + dz),
@@ -359,28 +495,24 @@ export class VarunaTerrain {
     }
     this.scene.add(bridgeGroup);
 
-    // 4. Sparrow's Orange Smoke Rescue Site (Landmark 4)
+    // 4. Sparrow's Orange Smoke Rescue Site (movable per stage)
     const sp = this.toThreePos(lms.sparrowSite);
     const spY = this.getHeight(sp.x, sp.z);
-    const canopy = new THREE.Mesh(
+    this.canopyMesh = new THREE.Mesh(
       new THREE.SphereGeometry(5.5, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
       new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45, emissive: 0x7c2d12, emissiveIntensity: 0.35 })
     );
-    canopy.position.set(sp.x, spY + 0.5, sp.z);
-    this.scene.add(canopy);
+    this.scene.add(this.canopyMesh);
 
-    const flareCore = new THREE.Mesh(
+    this.flareCoreMesh = new THREE.Mesh(
       new THREE.SphereGeometry(2.2, 10, 10),
       new THREE.MeshBasicMaterial({ color: 0xffedd5 })
     );
-    flareCore.position.set(sp.x + 5, spY + 1.5, sp.z + 2);
-    this.scene.add(flareCore);
+    this.scene.add(this.flareCoreMesh);
 
     this.flareLight = new THREE.PointLight(0xff7722, 120, 180);
-    this.flareLight.position.set(sp.x + 5, spY + 8, sp.z + 2);
     this.scene.add(this.flareLight);
 
-    // Animated rising orange smoke plume
     const smokeTex = makeSoftCircleTexture(255, 118, 36, 0.78, 128);
     const smokeMat = new THREE.SpriteMaterial({
       map: smokeTex,
@@ -390,17 +522,17 @@ export class VarunaTerrain {
     });
     for (let i = 0; i < 24; i++) {
       const sprite = new THREE.Sprite(smokeMat.clone());
-      const phase = i / 24;
       sprite.userData = {
         baseX: sp.x + 5,
         baseY: spY + 2,
         baseZ: sp.z + 2,
-        phase,
+        phase: i / 24,
         drift: (Math.random() - 0.5) * 14,
       };
       this.scene.add(sprite);
       this.smokeParticles.push(sprite);
     }
+    this.setSmokePosition(sp.x, sp.z);
   }
 
   buildCloudBanks(quality) {
@@ -433,8 +565,29 @@ export class VarunaTerrain {
     }
   }
 
-  update(dt, time) {
-    // Animate orange smoke plume
+  buildSnowSystem() {
+    const count = 550;
+    const arr = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      arr[i * 3] = (Math.random() - 0.5) * 260;
+      arr[i * 3 + 1] = (Math.random() - 0.5) * 140;
+      arr[i * 3 + 2] = (Math.random() - 0.5) * 260;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(arr, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xf1f7ff,
+      size: 2.6,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
+    this.snowPoints = new THREE.Points(geo, mat);
+    this.snowPoints.visible = false;
+    this.scene.add(this.snowPoints);
+  }
+
+  update(dt, time, cameraPos = null, sunLight = null) {
     for (const s of this.smokeParticles) {
       const d = s.userData;
       d.phase = (d.phase + dt * 0.16) % 1;
@@ -449,14 +602,47 @@ export class VarunaTerrain {
       s.material.opacity = Math.sin(p * Math.PI) * 0.85;
     }
 
-    // Subtle flare flicker
     if (this.flareLight) {
       this.flareLight.intensity = 105 + Math.sin(time * 17) * 24;
     }
 
-    // Drift clouds gently
     for (const c of this.clouds) {
       c.position.x = c.userData.baseX + Math.sin(time * 0.06 + c.userData.speed) * 24;
+    }
+
+    // Rotate active training rings gently
+    for (const r of this.activeRings) {
+      r.mesh.rotation.z = time * 1.2;
+    }
+
+    // Stage 4 snowstorm & lightning
+    if (this.snowEnabled && this.snowPoints && cameraPos) {
+      this.snowPoints.position.set(cameraPos.x, cameraPos.y, cameraPos.z);
+      const pos = this.snowPoints.geometry.attributes.position;
+      const windX = Math.sin(time * 0.55) * 45;
+      for (let i = 0; i < pos.count; i++) {
+        let x = pos.getX(i) + windX * dt;
+        let y = pos.getY(i) - 34 * dt;
+        let z = pos.getZ(i) + 22 * dt;
+        if (y < -70) y += 140;
+        if (x > 130) x -= 260;
+        if (x < -130) x += 260;
+        if (z > 130) z -= 260;
+        pos.setXYZ(i, x, y, z);
+      }
+      pos.needsUpdate = true;
+
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningFlash = 1.0;
+        this.lightningTimer = 4.2 + Math.random() * 4.8;
+      }
+      if (this.lightningFlash > 0) {
+        this.lightningFlash = Math.max(0, this.lightningFlash - dt * 4.5);
+        if (sunLight) sunLight.intensity = 1.3 + this.lightningFlash * 4.2;
+      } else if (sunLight) {
+        sunLight.intensity = 1.3;
+      }
     }
   }
 }

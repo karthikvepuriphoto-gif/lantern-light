@@ -4,36 +4,7 @@ import { VarunaTerrain } from "./terrain.js";
 import { RadarSystem } from "./radar.js";
 import { FlightController } from "./flight.js";
 import { SoundEngine } from "./audio.js";
-
-const BEST_MEDAL_KEY = "lantern_light_best_medal_s1";
-const MEDAL_RANK = { NONE: 0, BRONZE: 1, SILVER: 2, GOLD: 3 };
-
-const CLUES = [
-  {
-    key: "frozenLake",
-    radius: 115,
-    checkpoint: false,
-    text: "Kestrel 1, this is Sparrow. My beacon's dead. Follow the glacial river north to the frozen lake — stay low in the ridge shadows!",
-  },
-  {
-    key: "twinPeaks",
-    radius: 115,
-    checkpoint: true,
-    text: "Copy, I heard your turbines! Push north between the twin snow peaks — watch Ashfall radar sweeping the walls.",
-  },
-  {
-    key: "ropeBridge",
-    radius: 105,
-    checkpoint: true,
-    text: "You're close! Look for the broken rope bridge hanging across Ironveil Gorge. Stay under the radar beams!",
-  },
-  {
-    key: "sparrowSite",
-    radius: 90,
-    checkpoint: false,
-    text: "I see your wings! Popping orange smoke on the western snow ledge below Hollow Crown Peak — fly over my flare to mark the LZ!",
-  },
-];
+import { STAGES, TRAINING_LESSONS, SaveStore, getStageClues, getStageRadarSpecs } from "./stages.js";
 
 class LanternLightGame {
   constructor() {
@@ -45,10 +16,8 @@ class LanternLightGame {
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0xbfd4e8, 0.00072);
-
     this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 3600);
 
-    // Low golden Himalayan sun + cool alpine bounce light
     this.hemi = new THREE.HemisphereLight(0xa8ccf0, 0x455466, 0.95);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight(0xffdfb0, 2.35);
@@ -63,8 +32,10 @@ class LanternLightGame {
     this.lantern2 = null;
     this.lanternRotor = null;
 
-    // Game state
-    this.state = "loading"; // title | playing | paused | handoff | results | retrying
+    // Campaign & Stage State
+    this.state = "loading"; // title | playing | paused | decoy_map | handoff | results | retrying
+    this.currentStage = STAGES[1]; // default stage1
+    this.stageClues = [];
     this.qualitySetting = "auto";
     this.resolvedQuality = "high";
     this.clueIndex = 0;
@@ -72,17 +43,37 @@ class LanternLightGame {
     this.missionTime = 0;
     this.handoffTimer = 0;
     this.retryTimer = 0;
+    this.juniperTipTimer = 0;
     this.checkpoint = { x: 0, y: 105, z: 860, yaw: 0, clueIndex: 0, fuel: 100 };
+
+    // Stage 2 Escort Helicopter state
+    this.heliHealth = 100;
+    this.heliTrail = [];
+    this.heliExposedNow = false;
+
+    // Stage 4 Storm state
+    this.visibilityPct = 100;
+    this.windX = 0;
+
+    // Training state
+    this.lessonIndex = 0;
+    this.lessonSub = {};
+    this.lessonPraiseTimer = 0;
+    this.activeHighlightEl = null;
+
+    // Stage 5 Decoy Route Mini-Map state
+    this.drawnMapPoints = []; // [{nx, ny}] normalized 0..1
+    this.isDrawingRoute = false;
 
     // FPS tracking
     this.fpsFrames = 0;
     this.fpsLast = performance.now();
     this.currentFps = 0;
-
     this.lastTime = performance.now();
     this.elapsed = 0;
 
     this.bindUI();
+    this.bindDecoyMap();
     window.addEventListener("resize", () => this.onResize());
   }
 
@@ -123,9 +114,8 @@ class LanternLightGame {
     ]);
 
     this.flight.attachModel(jetScene);
-    this.radar.build(samScene);
+    this.radar.initTemplate(samScene);
 
-    // Setup Lantern 2 rescue helicopter (hidden until handoff)
     this.lantern2 = heliScene;
     this.lantern2.scale.setScalar(1.35);
     this.lantern2.visible = false;
@@ -134,21 +124,72 @@ class LanternLightGame {
     });
     this.scene.add(this.lantern2);
 
-    this.resetStage(true);
+    this.populateLessonPicker();
+    this.configureStage("stage1", true);
     this.state = "title";
-    this.refreshBestMedalUI();
+    this.renderMissionSelect();
 
-    // Expose hook for automated testing & autopilot verification
     window.__LANTERN_GAME__ = this;
     requestAnimationFrame((t) => this.loop(t));
   }
 
-  refreshBestMedalUI() {
-    const best = localStorage.getItem(BEST_MEDAL_KEY);
-    const banner = document.getElementById("best-medal-banner");
-    if (best && banner) {
-      banner.textContent = `BEST STAGE 1 MEDAL: ${best}`;
-      banner.classList.remove("hidden");
+  populateLessonPicker() {
+    const sel = document.getElementById("lesson-picker");
+    if (!sel) return;
+    sel.innerHTML = "";
+    for (let i = 0; i < TRAINING_LESSONS.length; i++) {
+      const l = TRAINING_LESSONS[i];
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = `${l.num}. ${l.title}`;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener("change", () => {
+      if (this.currentStage.id === "training") {
+        this.startTrainingLesson(Number(sel.value));
+      }
+    });
+  }
+
+  renderMissionSelect() {
+    const grid = document.getElementById("mission-grid");
+    if (!grid) return;
+    const save = SaveStore.load();
+    grid.innerHTML = "";
+
+    for (const st of STAGES) {
+      const unlocked = SaveStore.isStageUnlocked(st.id, save);
+      const card = document.createElement("button");
+      card.className = "mission-card" + (st.id === "training" ? " training-card" : "");
+      card.dataset.stageId = st.id;
+      card.disabled = !unlocked;
+
+      let badgeHtml = "";
+      if (st.id === "training") {
+        badgeHtml = save.wingsEarned
+          ? '<span class="mc-badge wings">WINGS EARNED ★</span>'
+          : '<span class="mc-badge start-here">START HERE</span>';
+      } else if (!unlocked) {
+        badgeHtml = '<span class="mc-badge locked">🔒 LOCKED</span>';
+      } else if (save.medals[st.id]) {
+        const m = save.medals[st.id];
+        badgeHtml = `<span class="mc-badge ${m.toLowerCase()}">${m}</span>`;
+      } else {
+        badgeHtml = '<span class="mc-badge open">READY</span>';
+      }
+
+      card.innerHTML = `
+        <div class="mc-top">
+          <span class="mc-code">${st.code}</span>
+          ${badgeHtml}
+        </div>
+        <div class="mc-title">${st.title}</div>
+        <div class="mc-desc">${st.shortDesc}</div>
+      `;
+      if (unlocked) {
+        card.addEventListener("click", () => this.startStage(st.id));
+      }
+      grid.appendChild(card);
     }
   }
 
@@ -164,7 +205,6 @@ class LanternLightGame {
       if (v1) v1.textContent = `${Number(val).toFixed(1)}x`;
       if (v2) v2.textContent = `${Number(val).toFixed(1)}x`;
     };
-
     document.getElementById("title-sens")?.addEventListener("input", (e) => syncSens(e.target.value));
     document.getElementById("pause-sens")?.addEventListener("input", (e) => syncSens(e.target.value));
 
@@ -185,7 +225,7 @@ class LanternLightGame {
       const ok = await this.flight.requestTiltPermission();
       const pt = document.getElementById("pause-tilt");
       if (pt) pt.checked = ok;
-      if (btn) btn.textContent = ok ? "Tilt Steering Enabled ✓" : "Tilt Unavailable (Using Stick)";
+      if (btn) btn.textContent = ok ? "Tilt Enabled ✓" : "Tilt Unavailable";
     };
     document.getElementById("btn-tilt-perm")?.addEventListener("click", (e) => handleTiltPerm(e.currentTarget));
     document.getElementById("btn-pause-tilt-perm")?.addEventListener("click", (e) => handleTiltPerm(e.currentTarget));
@@ -193,7 +233,6 @@ class LanternLightGame {
       this.flight.tiltEnabled = e.target.checked;
     });
 
-    document.getElementById("btn-launch")?.addEventListener("click", () => this.startMission());
     document.getElementById("btn-pause")?.addEventListener("click", () => this.setPaused(true));
     document.getElementById("btn-resume")?.addEventListener("click", () => this.setPaused(false));
     document.getElementById("btn-retry-cp")?.addEventListener("click", () => {
@@ -202,17 +241,34 @@ class LanternLightGame {
     });
     document.getElementById("btn-restart-full")?.addEventListener("click", () => {
       this.setPaused(false);
-      this.startMission();
+      this.startStage(this.currentStage.id);
     });
-    document.getElementById("btn-play-again")?.addEventListener("click", () => this.startMission());
-    document.getElementById("btn-back-title")?.addEventListener("click", () => {
-      this.state = "title";
-      this.showOnlyScreen("title-screen");
-      this.sound.setEngine(0, false);
+    document.getElementById("btn-pause-menu")?.addEventListener("click", () => this.returnToMissionSelect());
+    document.getElementById("btn-play-again")?.addEventListener("click", () => this.startStage(this.currentStage.id));
+    document.getElementById("btn-back-title")?.addEventListener("click", () => this.returnToMissionSelect());
+    document.getElementById("btn-next-stage")?.addEventListener("click", () => {
+      const nextIdx = this.currentStage.order + 1;
+      if (nextIdx < STAGES.length) {
+        this.startStage(STAGES[nextIdx].id);
+      } else {
+        this.returnToMissionSelect();
+      }
     });
 
     document.getElementById("btn-flares")?.addEventListener("click", () => this.triggerFlares());
     document.getElementById("btn-decoy")?.addEventListener("click", () => this.triggerDecoy());
+
+    document.getElementById("btn-skip-lesson")?.addEventListener("click", () => {
+      if (this.currentStage.id !== "training") return;
+      if (this.lessonIndex < TRAINING_LESSONS.length - 1) {
+        this.startTrainingLesson(this.lessonIndex + 1);
+      } else {
+        this.completeTraining();
+      }
+    });
+    document.getElementById("btn-graduate")?.addEventListener("click", () => {
+      if (this.currentStage.id === "training") this.completeTraining();
+    });
 
     window.addEventListener("keydown", (e) => {
       if (this.state === "playing") {
@@ -225,46 +281,458 @@ class LanternLightGame {
     });
   }
 
+  // Stage 5 Finger-Drawn Decoy Route Mini-Map
+  bindDecoyMap() {
+    const canvas = document.getElementById("decoy-map-canvas");
+    if (!canvas) return;
+    const getNorm = (e) => {
+      const r = canvas.getBoundingClientRect();
+      return {
+        nx: THREE.MathUtils.clamp((e.clientX - r.left) / r.width, 0.03, 0.97),
+        ny: THREE.MathUtils.clamp((e.clientY - r.top) / r.height, 0.03, 0.97),
+      };
+    };
+
+    canvas.addEventListener("pointerdown", (e) => {
+      this.isDrawingRoute = true;
+      canvas.setPointerCapture(e.pointerId);
+      this.drawnMapPoints = [getNorm(e)];
+      this.drawDecoyMiniMap();
+      document.getElementById("btn-launch-route").disabled = true;
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!this.isDrawingRoute) return;
+      const pt = getNorm(e);
+      const last = this.drawnMapPoints[this.drawnMapPoints.length - 1];
+      if (!last || Math.hypot(pt.nx - last.nx, pt.ny - last.ny) > 0.03) {
+        this.drawnMapPoints.push(pt);
+        this.drawDecoyMiniMap();
+        if (this.drawnMapPoints.length >= 2) {
+          document.getElementById("btn-launch-route").disabled = false;
+        }
+      }
+    });
+
+    const finishDraw = () => {
+      this.isDrawingRoute = false;
+      if (this.drawnMapPoints.length >= 2) {
+        document.getElementById("btn-launch-route").disabled = false;
+      }
+    };
+    canvas.addEventListener("pointerup", finishDraw);
+    canvas.addEventListener("pointercancel", finishDraw);
+
+    document.getElementById("btn-clear-route")?.addEventListener("click", () => {
+      this.drawnMapPoints = [];
+      document.getElementById("btn-launch-route").disabled = true;
+      this.drawDecoyMiniMap();
+    });
+
+    document.getElementById("btn-cancel-route")?.addEventListener("click", () => {
+      document.getElementById("decoy-map-modal")?.classList.add("hidden");
+      this.state = "playing";
+      this.lastTime = performance.now();
+    });
+
+    document.getElementById("btn-launch-route")?.addEventListener("click", () => {
+      if (this.drawnMapPoints.length < 2) return;
+      const worldPts = this.drawnMapPoints.map((pt) => ({
+        x: (pt.nx - 0.5) * 1100,
+        z: (pt.ny - 0.5) * 1700,
+      }));
+      document.getElementById("decoy-map-modal")?.classList.add("hidden");
+      this.state = "playing";
+      this.lastTime = performance.now();
+      if (this.radar.activateDecoy(this.flight.pos, worldPts)) {
+        this.sound.decoyChime();
+        this.updateActionButtons();
+      }
+    });
+  }
+
+  openDecoyMapModal() {
+    if (this.radar.decoyUsesLeft <= 0 || this.radar.decoyTimeLeft > 0) return false;
+    this.state = "decoy_map";
+    this.sound.setEngine(0, false);
+    this.drawnMapPoints = [];
+    document.getElementById("btn-launch-route").disabled = true;
+    document.getElementById("decoy-map-modal")?.classList.remove("hidden");
+    this.drawDecoyMiniMap();
+    return true;
+  }
+
+  drawDecoyMiniMap() {
+    const canvas = document.getElementById("decoy-map-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width, h = canvas.height;
+    const toCanvas = (x, z) => ({
+      cx: (x / 1100 + 0.5) * w,
+      cy: (z / 1700 + 0.5) * h,
+    });
+
+    ctx.fillStyle = "#0b192c";
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle valley grid & river centerline
+    ctx.strokeStyle = "rgba(147, 197, 253, 0.14)";
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 6; i++) {
+      ctx.beginPath(); ctx.moveTo((w / 6) * i, 0); ctx.lineTo((w / 6) * i, h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, (h / 4) * i); ctx.lineTo(w, (h / 4) * i); ctx.stroke();
+    }
+
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    for (let z = 820; z >= -820; z -= 60) {
+      const y = -z;
+      const vx = 115 * Math.sin(y / 290) - 38 * Math.cos(y / 520);
+      const p = toCanvas(vx, z);
+      if (z === 820) ctx.moveTo(p.cx, p.cy);
+      else ctx.lineTo(p.cx, p.cy);
+    }
+    ctx.stroke();
+
+    // Draw 7 Ashfall Radar Sites
+    for (const s of this.radar.sites) {
+      const p = toCanvas(s.x, s.z);
+      ctx.fillStyle = "rgba(248, 113, 113, 0.18)";
+      ctx.beginPath(); ctx.arc(p.cx, p.cy, 22, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#f87171";
+      ctx.beginPath(); ctx.arc(p.cx, p.cy, 4.5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Hollow Crown Summit LZ
+    const lz = toCanvas(45, -690);
+    ctx.fillStyle = "#f97316";
+    ctx.beginPath(); ctx.arc(lz.cx, lz.cy, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fed7aa";
+    ctx.font = "bold 9px sans-serif";
+    ctx.fillText("SUMMIT LZ", lz.cx + 8, lz.cy + 3);
+
+    // Kestrel 1 position
+    const jp = toCanvas(this.flight.pos.x, this.flight.pos.z);
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(jp.cx, jp.cy, 5.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillText("YOU", jp.cx + 7, jp.cy + 3);
+
+    // Drawn Decoy Route
+    if (this.drawnMapPoints.length >= 2) {
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      this.drawnMapPoints.forEach((pt, idx) => {
+        const px = pt.nx * w, py = pt.ny * h;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    }
+  }
+
+  returnToMissionSelect() {
+    this.clearHighlight();
+    this.terrain.clearRings();
+    this.flight.autopilotInput = null;
+    this.state = "title";
+    this.sound.setEngine(0, false);
+    this.renderMissionSelect();
+    this.showOnlyScreen("title-screen");
+  }
+
   showOnlyScreen(id) {
-    for (const sid of ["title-screen", "pause-screen", "results-screen"]) {
+    for (const sid of ["title-screen", "pause-screen", "results-screen", "decoy-map-modal"]) {
       document.getElementById(sid)?.classList.toggle("hidden", sid !== id);
     }
     document.getElementById("hud")?.classList.toggle("hidden", id !== "hud");
     document.getElementById("handoff-banner")?.classList.toggle("hidden", id !== "handoff");
   }
 
-  resetStage(forTitle = false) {
-    const start = this.terrain.meta.landmarks.start;
-    const sx = start.x;
-    const sz = -start.y;
-    const sy = Math.max(this.terrain.getHeight(sx, sz), this.terrain.waterLevel) + 75;
+  configureStage(stageId, forTitle = false) {
+    const st = STAGES.find((s) => s.id === stageId) || STAGES[1];
+    this.currentStage = st;
+    this.terrain.applyAtmosphere(st.atmosphere, this.sun, this.hemi);
+    this.terrain.setStageProps(st.id);
+    this.terrain.clearRings();
 
-    this.checkpoint = { x: sx, y: sy, z: sz, yaw: 0, clueIndex: 0, fuel: 100 };
+    const lms = this.terrain.meta.landmarks;
+    const radarSpecs = getStageRadarSpecs(st.id, lms);
+    this.radar.configureForStage(radarSpecs, {
+      practiceMode: st.id === "training",
+      rangeMult: st.radarRangeMult ?? 1.0,
+    });
+    this.radar.reset(false, st.decoyUses);
+
+    this.stageClues = st.id === "training" ? [] : getStageClues(st.id, lms);
     this.clueIndex = 0;
     this.clueTimer = 0;
     this.missionTime = 0;
-    this.flight.flaresLeft = 4;
+
+    const startX = st.id === "stage3" ? lms.frozenLake.x + 30 : lms.start.x;
+    const startZ = st.id === "stage3" ? 420 : -lms.start.y;
+    const startY = Math.max(this.terrain.getHeight(startX, startZ), this.terrain.waterLevel) + 76;
+
+    this.flight.safeMode = Boolean(st.safeMode);
+    this.flight.fuelBurnMult = st.fuelBurnMult ?? 1.0;
+    this.flight.flaresLeft = st.flares;
     this.flight.score = 0;
-    this.flight.placeAt(sx, sy, sz, 0, 100);
-    this.radar.reset(false);
-    if (this.lantern2) this.lantern2.visible = false;
+    this.flight.placeAt(startX, startY, startZ, 0, st.fuelStart);
+
+    this.checkpoint = { x: startX, y: startY, z: startZ, yaw: 0, clueIndex: 0, fuel: st.fuelStart };
+
+    // Stage 2 Helicopter Escort setup
+    this.heliHealth = 100;
+    this.heliTrail = [];
+    this.heliExposedNow = false;
+    if (this.lantern2) {
+      if (st.escortHeli && !forTitle) {
+        this.lantern2.visible = true;
+        this.lantern2.position.set(startX, startY - 4, startZ + 52);
+        this.heliTrail.push(new THREE.Vector3(startX, startY, startZ));
+      } else {
+        this.lantern2.visible = false;
+      }
+    }
+
+    // Toggle stage-specific HUD elements
+    document.getElementById("heli-health-chip")?.classList.toggle("hidden", !st.escortHeli);
+    document.getElementById("vis-chip")?.classList.toggle("hidden", !st.storm);
+    document.getElementById("heli-warn-banner")?.classList.add("hidden");
+    const dTitle = document.getElementById("decoy-btn-title");
+    if (dTitle) dTitle.textContent = st.drawnDecoy ? "PLAN DECOY" : "DECOY WING";
 
     if (!forTitle) {
-      this.setClue(0);
+      if (st.id === "training") {
+        this.startTrainingLesson(0);
+      } else {
+        this.clearHighlight();
+        this.setClue(0);
+        this.showJuniperContextTip(st.juniperTip);
+      }
     }
   }
 
-  startMission() {
+  startStage(stageId) {
     this.sound.unlock();
-    this.resetStage(false);
+    this.configureStage(stageId, false);
     this.state = "playing";
     this.showOnlyScreen("hud");
     this.updateActionButtons();
   }
 
+  // Captain Juniper Context Tip for Stages 1-5
+  showJuniperContextTip(tipText) {
+    const panel = document.getElementById("juniper-panel");
+    const tag = document.getElementById("juniper-lesson-tag");
+    const txt = document.getElementById("juniper-text");
+    const tc = document.getElementById("training-controls");
+    if (!panel) return;
+    if (tag) tag.textContent = `${this.currentStage.code} BRIEFING`;
+    if (txt) txt.textContent = tipText;
+    if (tc) tc.classList.add("hidden");
+    panel.classList.remove("hidden");
+    this.juniperTipTimer = 7.0;
+  }
+
+  // Training Lesson State Machine
+  clearHighlight() {
+    if (this.activeHighlightEl) {
+      this.activeHighlightEl.classList.remove("hud-highlight");
+      this.activeHighlightEl = null;
+    }
+  }
+
+  setHighlight(selector) {
+    this.clearHighlight();
+    if (!selector) return;
+    const el = document.querySelector(selector);
+    if (el) {
+      el.classList.add("hud-highlight");
+      this.activeHighlightEl = el;
+    }
+  }
+
+  startTrainingLesson(idx) {
+    this.lessonIndex = idx;
+    this.lessonPraiseTimer = 0;
+    const lesson = TRAINING_LESSONS[idx];
+    const lms = this.terrain.meta.landmarks;
+
+    const panel = document.getElementById("juniper-panel");
+    const tag = document.getElementById("juniper-lesson-tag");
+    const txt = document.getElementById("juniper-text");
+    const tc = document.getElementById("training-controls");
+    const picker = document.getElementById("lesson-picker");
+    const gradBtn = document.getElementById("btn-graduate");
+
+    panel?.classList.remove("hidden");
+    tc?.classList.remove("hidden");
+    if (tag) tag.textContent = `LESSON ${lesson.num}/${TRAINING_LESSONS.length}: ${lesson.title}`;
+    if (txt) txt.textContent = lesson.prompt;
+    if (picker) picker.value = String(idx);
+    gradBtn?.classList.toggle("hidden", lesson.id !== "medals");
+
+    this.setHighlight(lesson.highlight);
+    this.sound.speak(lesson.prompt);
+    this.terrain.clearRings();
+    this.radar.reset(false, 99);
+    this.flight.flaresLeft = 99;
+    this.updateActionButtons();
+
+    // Update radio box for training context
+    document.getElementById("radio-speaker").textContent = "KESTREL BASE · FLIGHT SCHOOL";
+    document.getElementById("clue-step").textContent = `LESSON ${lesson.num}/8`;
+    document.getElementById("radio-text").textContent = `Goal: ${lesson.title}`;
+
+    const sx = lms.start.x;
+    const sz = -lms.start.y;
+
+    if (lesson.id === "steering") {
+      this.flight.placeAt(sx, 86, sz, 0, 100);
+      this.terrain.setRings([
+        { x: sx - 18, y: 88, z: sz - 130 },
+        { x: sx + 22, y: 98, z: sz - 260 },
+        { x: sx - 10, y: 84, z: sz - 390 },
+      ]);
+      this.lessonSub = { passed: 0 };
+    } else if (lesson.id === "throttle") {
+      this.flight.placeAt(sx, 92, sz, 0, 100);
+      this.lessonSub = { highHit: false, lowHit: false };
+    } else if (lesson.id === "low_alt") {
+      this.flight.placeAt(lms.frozenLake.x, 58, 610, 0, 100);
+      const gy1 = Math.max(this.terrain.getHeight(lms.frozenLake.x, 480), this.terrain.waterLevel) + 32;
+      const gy2 = Math.max(this.terrain.getHeight(lms.frozenLake.x, 340), this.terrain.waterLevel) + 30;
+      this.terrain.setRings([
+        { x: lms.frozenLake.x, y: gy1, z: 480 },
+        { x: lms.frozenLake.x, y: gy2, z: 340 },
+      ]);
+      this.lessonSub = { passed: 0, multHit: false };
+    } else if (lesson.id === "radar_shadow") {
+      // Place just south of practice radar so player can fly into beam then duck west behind ridge
+      const site = this.radar.sites[0];
+      this.flight.placeAt(site.x - 160, Math.max(site.y + 12, 96), site.z + 170, 0, 100);
+      this.lessonSub = { wasSpotted: false };
+    } else if (lesson.id === "sam_lock") {
+      this.flight.placeAt(lms.frozenLake.x, 95, 520, 0, 100);
+      this.radar.forcePracticeLock();
+      this.lessonSub = { brokeLock: false };
+    } else if (lesson.id === "decoy_wing") {
+      this.flight.placeAt(lms.frozenLake.x, 95, 480, 0, 100);
+      this.lessonSub = { usedDecoy: false };
+    } else if (lesson.id === "radio_clues") {
+      this.flight.placeAt(sx, 92, 680, 0, 100);
+      this.lessonSub = { clueStage: 0 };
+      document.getElementById("radio-speaker").textContent = "SPARROW · PRACTICE RADIO";
+      document.getElementById("clue-step").textContent = "CLUE 1/2";
+      document.getElementById("radio-text").textContent = "Practice Clue 1: Follow the glacial river north to the shiny Frozen Lake!";
+    } else if (lesson.id === "medals") {
+      this.flight.placeAt(lms.frozenLake.x, 105, 520, 0, 100);
+      this.lessonSub = { ready: true };
+    }
+  }
+
+  finishCurrentLesson() {
+    if (this.lessonPraiseTimer > 0) return;
+    const lesson = TRAINING_LESSONS[this.lessonIndex];
+    const txt = document.getElementById("juniper-text");
+    if (txt) txt.textContent = `✓ ${lesson.praise}`;
+    this.sound.checkpointChime();
+    this.sound.speak(lesson.praise);
+    this.lessonPraiseTimer = 2.0;
+  }
+
+  updateTraining(dt, rState) {
+    if (this.lessonPraiseTimer > 0) {
+      this.lessonPraiseTimer -= dt;
+      if (this.lessonPraiseTimer <= 0) {
+        if (this.lessonIndex < TRAINING_LESSONS.length - 1) {
+          this.startTrainingLesson(this.lessonIndex + 1);
+        } else {
+          this.completeTraining();
+        }
+      }
+      return;
+    }
+
+    const lesson = TRAINING_LESSONS[this.lessonIndex];
+    if (lesson.id === "steering") {
+      const rp = this.terrain.checkRingPass(this.flight.pos);
+      if (rp.newlyPassed > 0) this.sound.checkpointChime();
+      if (rp.totalPassed >= rp.total && rp.total > 0) this.finishCurrentLesson();
+    } else if (lesson.id === "throttle") {
+      if (this.flight.throttle >= 0.75) this.lessonSub.highHit = true;
+      if (this.lessonSub.highHit && this.flight.throttle <= 0.45) this.lessonSub.lowHit = true;
+      if (this.lessonSub.highHit && this.lessonSub.lowHit) this.finishCurrentLesson();
+    } else if (lesson.id === "low_alt") {
+      const rp = this.terrain.checkRingPass(this.flight.pos);
+      if (rp.newlyPassed > 0) this.sound.checkpointChime();
+      if (this.flight.lowAltMult >= 1.2) this.lessonSub.multHit = true;
+      if (rp.totalPassed >= rp.total && rp.total > 0 && this.lessonSub.multHit) this.finishCurrentLesson();
+    } else if (lesson.id === "radar_shadow") {
+      if (rState.detection >= 14) this.lessonSub.wasSpotted = true;
+      if (this.lessonSub.wasSpotted && !rState.exposed && rState.detection <= 4) {
+        this.finishCurrentLesson();
+      }
+    } else if (lesson.id === "sam_lock") {
+      if (!rState.samLocked && this.lessonSub.brokeLock) {
+        this.finishCurrentLesson();
+      }
+    } else if (lesson.id === "decoy_wing") {
+      if (rState.decoyActive || this.lessonSub.usedDecoy) {
+        this.finishCurrentLesson();
+      }
+    } else if (lesson.id === "radio_clues") {
+      const lms = this.terrain.meta.landmarks;
+      if (this.lessonSub.clueStage === 0) {
+        const d = Math.hypot(this.flight.pos.x - lms.frozenLake.x, this.flight.pos.z - (-lms.frozenLake.y));
+        if (d < 120) {
+          this.lessonSub.clueStage = 1;
+          this.sound.checkpointChime();
+          document.getElementById("clue-step").textContent = "CLUE 2/2";
+          document.getElementById("radio-text").textContent = "Practice Clue 2: Great! Now spot the orange practice smoke just north of the lake and fly over it!";
+        }
+      } else {
+        const d = Math.hypot(this.flight.pos.x - this.terrain.smokeOrigin.x, this.flight.pos.z - this.terrain.smokeOrigin.z);
+        if (d < 105) {
+          this.finishCurrentLesson();
+        }
+      }
+    }
+  }
+
+  completeTraining() {
+    this.clearHighlight();
+    this.terrain.clearRings();
+    SaveStore.markWingsEarned();
+    this.state = "results";
+    this.sound.setEngine(0, false);
+    this.sound.successFanfare();
+    this.showOnlyScreen("results-screen");
+    document.getElementById("juniper-panel")?.classList.add("hidden");
+
+    document.getElementById("res-eyebrow").textContent = "FLIGHT SCHOOL AT KESTREL BASE";
+    document.getElementById("res-heading").textContent = "Flight School Graduated!";
+    const badge = document.getElementById("result-medal");
+    badge.textContent = "WINGS EARNED ★";
+    badge.className = "medal-badge wings";
+    document.getElementById("result-summary").textContent = "Capt. Juniper: Outstanding work, Pilot! You mastered radar shadows, flares, Decoy Wing, and radio clues. Ready for Stage 1!";
+    document.getElementById("results-grid")?.classList.add("hidden");
+    document.getElementById("res-best-note").textContent = "Wings Badge saved to Mission Select!";
+    const nextBtn = document.getElementById("btn-next-stage");
+    if (nextBtn) {
+      nextBtn.textContent = "Start Stage 1: Whiteout Valley";
+      nextBtn.classList.remove("hidden");
+    }
+  }
+
   setPaused(paused) {
     if (paused && this.state === "playing") {
       this.state = "paused";
+      document.getElementById("pause-title").textContent = `${this.currentStage.code} · Paused`;
       document.getElementById("pause-screen")?.classList.remove("hidden");
       this.sound.setEngine(0, false);
     } else if (!paused && this.state === "paused") {
@@ -277,11 +745,11 @@ class LanternLightGame {
   setClue(idx) {
     this.clueIndex = idx;
     this.clueTimer = 0;
-    const clue = CLUES[idx];
-    const rText = document.getElementById("radio-text");
-    const cStep = document.getElementById("clue-step");
-    if (rText) rText.textContent = clue.text;
-    if (cStep) cStep.textContent = `CLUE ${idx + 1}/${CLUES.length}`;
+    const clue = this.stageClues[idx];
+    if (!clue) return;
+    document.getElementById("radio-speaker").textContent = "SPARROW · RADIO";
+    document.getElementById("radio-text").textContent = clue.text;
+    document.getElementById("clue-step").textContent = `CLUE ${idx + 1}/${this.stageClues.length}`;
     document.getElementById("hint-compass")?.classList.add("hidden");
     this.sound.speak(clue.text);
   }
@@ -295,7 +763,7 @@ class LanternLightGame {
       z: p.z,
       yaw: this.flight.yaw,
       clueIndex: clueIdx,
-      fuel: Math.max(this.flight.fuel, 45),
+      fuel: Math.max(this.flight.fuel, 48),
     };
     this.sound.checkpointChime();
     const toast = document.getElementById("checkpoint-toast");
@@ -306,23 +774,29 @@ class LanternLightGame {
   }
 
   triggerCheckpointRetry(reason) {
-    if (this.state !== "playing") return;
+    if (this.state !== "playing" || this.currentStage.safeMode) return;
     this.state = "retrying";
-    this.retryTimer = 1.45;
+    this.retryTimer = 1.4;
     this.sound.setEngine(0, false);
     this.sound.tone(180, 0.25, "sawtooth", 0.08);
-    const rr = document.getElementById("retry-reason");
-    if (rr) rr.textContent = reason;
+    document.getElementById("retry-reason").textContent = reason;
     document.getElementById("retry-banner")?.classList.remove("hidden");
   }
 
   restoreCheckpoint() {
     document.getElementById("retry-banner")?.classList.add("hidden");
     const cp = this.checkpoint;
-    this.flight.placeAt(cp.x, cp.y, cp.z, cp.yaw, Math.max(cp.fuel, 45));
+    this.flight.placeAt(cp.x, cp.y, cp.z, cp.yaw, Math.max(cp.fuel, 48));
     this.flight.flaresLeft = Math.max(this.flight.flaresLeft, 2);
-    this.radar.reset(true);
-    this.setClue(cp.clueIndex);
+    this.radar.reset(true, this.currentStage.decoyUses);
+    if (this.currentStage.escortHeli && this.lantern2) {
+      this.heliHealth = 100;
+      this.heliTrail = [new THREE.Vector3(cp.x, cp.y, cp.z)];
+      this.lantern2.position.set(cp.x, cp.y - 4, cp.z + 52);
+    }
+    if (this.currentStage.id !== "training") {
+      this.setClue(cp.clueIndex);
+    }
     this.state = "playing";
     this.updateActionButtons();
   }
@@ -330,17 +804,26 @@ class LanternLightGame {
   triggerFlares() {
     if (this.state !== "playing") return false;
     if (this.flight.deployFlares()) {
-      this.radar.breakLockWithFlare();
+      const broke = this.radar.breakLockWithFlare(this.flight.pos);
+      if (this.currentStage.id === "training" && TRAINING_LESSONS[this.lessonIndex]?.id === "sam_lock") {
+        this.lessonSub.brokeLock = true;
+      }
       this.updateActionButtons();
-      return true;
+      return broke || true;
     }
     return false;
   }
 
   triggerDecoy() {
     if (this.state !== "playing") return false;
+    if (this.currentStage.drawnDecoy) {
+      return this.openDecoyMapModal();
+    }
     if (this.radar.activateDecoy(this.flight.pos)) {
       this.sound.decoyChime();
+      if (this.currentStage.id === "training" && TRAINING_LESSONS[this.lessonIndex]?.id === "decoy_wing") {
+        this.lessonSub.usedDecoy = true;
+      }
       this.updateActionButtons();
       return true;
     }
@@ -350,69 +833,135 @@ class LanternLightGame {
   updateActionButtons() {
     const fc = document.getElementById("flare-count");
     const fb = document.getElementById("btn-flares");
-    if (fc) fc.textContent = String(this.flight.flaresLeft);
-    if (fb) fb.disabled = this.flight.flaresLeft <= 0;
+    if (fc) fc.textContent = this.currentStage.safeMode ? "∞" : String(this.flight.flaresLeft);
+    if (fb) fb.disabled = !this.currentStage.safeMode && this.flight.flaresLeft <= 0;
 
     const dc = document.getElementById("decoy-count");
     const db = document.getElementById("btn-decoy");
-    if (dc) dc.textContent = this.radar.decoyUsesLeft > 0 ? `${this.radar.decoyUsesLeft} USE` : "USED";
-    if (db) db.disabled = this.radar.decoyUsesLeft <= 0 || this.radar.decoyTimeLeft > 0;
+    if (dc) {
+      dc.textContent = this.currentStage.safeMode
+        ? "READY"
+        : this.radar.decoyUsesLeft > 0
+          ? `${this.radar.decoyUsesLeft} USE${this.radar.decoyUsesLeft > 1 ? "S" : ""}`
+          : "USED";
+    }
+    if (db) db.disabled = (!this.currentStage.safeMode && this.radar.decoyUsesLeft <= 0) || this.radar.decoyTimeLeft > 0;
+  }
+
+  getCurrentTargetPos() {
+    if (this.currentStage.id === "training") {
+      if (this.terrain.activeRings.length > 0) {
+        const nextRing = this.terrain.activeRings.find((r) => !r.passed);
+        if (nextRing) return nextRing.pos.clone();
+      }
+      const lms = this.terrain.meta.landmarks;
+      if (TRAINING_LESSONS[this.lessonIndex]?.id === "radio_clues") {
+        return this.lessonSub.clueStage === 0
+          ? this.terrain.toThreePos(lms.frozenLake)
+          : this.terrain.smokeOrigin.clone();
+      }
+      return this.terrain.toThreePos(lms.frozenLake);
+    }
+    const clue = this.stageClues[this.clueIndex];
+    if (!clue) return this.terrain.smokeOrigin.clone();
+    if (clue.customPos) {
+      const z = -clue.customPos.y;
+      return new THREE.Vector3(clue.customPos.x, this.terrain.getHeight(clue.customPos.x, z), z);
+    }
+    return this.terrain.toThreePos(this.terrain.meta.landmarks[clue.key]);
   }
 
   beginHandoff() {
     this.state = "handoff";
-    this.handoffTimer = 3.2;
+    this.handoffTimer = 3.0;
     this.sound.setEngine(0.3, true);
     this.sound.successFanfare();
     this.showOnlyScreen("handoff");
+    document.getElementById("juniper-panel")?.classList.add("hidden");
 
-    const sp = this.terrain.toThreePos(this.terrain.meta.landmarks.sparrowSite);
+    const badge = document.getElementById("handoff-badge");
+    const txt = document.getElementById("handoff-text");
+    if (this.currentStage.id === "stage5") {
+      badge.textContent = "HOLLOW CROWN CLEARED · FINAL EXTRACTION";
+      txt.textContent = "Lantern 2 touching down on Hollow Crown Summit — Sparrow and the whole team are heading home!";
+    } else if (this.currentStage.id === "stage2") {
+      badge.textContent = "EXTRACTION COMPLETE · LANTERN 2 SAFE";
+      txt.textContent = "Lantern 2 cleared Tsering Gap with Sparrow aboard! Outstanding escort flying, Kestrel 1.";
+    } else {
+      badge.textContent = "LZ MARKED · LANTERN 2 INBOUND";
+      txt.textContent = "Sparrow located! Rescue helicopter Lantern 2 swooping in for extraction...";
+    }
+
+    const sp = this.currentStage.id === "stage2"
+      ? new THREE.Vector3(this.terrain.meta.landmarks.start.x, 42, 740)
+      : this.terrain.smokeOrigin.clone();
     if (this.lantern2) {
       this.lantern2.visible = true;
-      this.lantern2.position.set(sp.x + 150, sp.y + 75, sp.z + 180);
+      if (!this.currentStage.escortHeli) {
+        this.lantern2.position.set(sp.x + 120, sp.y + 68, sp.z + 150);
+      }
     }
-    this.sound.speak("Lantern 2 on approach — extraction underway! Great flying, Kestrel 1!");
   }
 
   showResults() {
     this.state = "results";
     this.sound.setEngine(0, false);
     this.showOnlyScreen("results-screen");
+    document.getElementById("results-grid")?.classList.remove("hidden");
 
     const det = this.radar.timeDetected;
     const fuel = Math.round(this.flight.fuel);
     const tSec = Math.round(this.missionTime);
-    const score = Math.round(this.flight.score + fuel * 15 - det * 25);
+    const score = Math.round(this.flight.score + fuel * 15 - det * 25 + (this.currentStage.escortHeli ? this.heliHealth * 8 : 0));
 
     let medal = "BRONZE";
-    let summary = "Sparrow is safe — try hugging ridge shadows and saving fuel for Silver or Gold!";
-    if (det < 4.0 && fuel >= 22 && tSec <= 145) {
+    let summary = "Mission complete — try hugging ridge shadows and saving fuel for Silver or Gold!";
+    if (det < 4.5 && fuel >= 20 && tSec <= 185) {
       medal = "GOLD";
       summary = "Ghost of the Highlands — textbook radar-shadow stealth and clean extraction!";
-    } else if (det < 12.0 && fuel >= 10) {
+    } else if (det < 13.0 && fuel >= 10) {
       medal = "SILVER";
-      summary = "Sharp canyon flying — Sparrow extracted with minimal radar exposure.";
+      summary = "Sharp canyon flying — minimal radar exposure and steady fuel control.";
     }
 
-    const prevBest = localStorage.getItem(BEST_MEDAL_KEY) || "NONE";
-    let bestNote = `Best Medal on Record: ${prevBest === "NONE" ? medal : prevBest}`;
-    if (MEDAL_RANK[medal] > MEDAL_RANK[prevBest]) {
-      localStorage.setItem(BEST_MEDAL_KEY, medal);
-      bestNote = `NEW BEST MEDAL SAVED: ${medal}!`;
-    }
-    this.refreshBestMedalUI();
+    const { isNewBest, bestMedal } = SaveStore.recordStageResult(this.currentStage.id, medal);
+
+    const isFinale = this.currentStage.id === "stage5";
+    document.getElementById("res-eyebrow").textContent = isFinale
+      ? "CAMPAIGN COMPLETE · OPERATION LANTERN LIGHT"
+      : `${this.currentStage.code} COMPLETE · ${this.currentStage.title.toUpperCase()}`;
+    document.getElementById("res-heading").textContent = isFinale
+      ? "Varuna Highlands Hero — Sparrow Home Safe!"
+      : "Sparrow Extracted!";
 
     const badge = document.getElementById("result-medal");
-    if (badge) {
-      badge.textContent = `${medal} MEDAL`;
-      badge.className = `medal-badge ${medal.toLowerCase()}`;
-    }
-    document.getElementById("result-summary").textContent = summary;
+    badge.textContent = `${medal} MEDAL`;
+    badge.className = `medal-badge ${medal.toLowerCase()}`;
+
+    document.getElementById("result-summary").textContent = isFinale
+      ? `Celebratory Ending: You outflew Ashfall's summit defenses with custom Decoy Wing routing and brought Sparrow & Lantern 2 home! ${summary}`
+      : summary;
+
     document.getElementById("res-time").textContent = this.formatTime(tSec);
     document.getElementById("res-detected").textContent = `${det.toFixed(1)}s`;
     document.getElementById("res-fuel").textContent = `${fuel}%`;
     document.getElementById("res-score").textContent = String(Math.max(0, score));
-    document.getElementById("res-best-note").textContent = bestNote;
+
+    const nextIdx = this.currentStage.order + 1;
+    const nextStage = nextIdx < STAGES.length ? STAGES[nextIdx] : null;
+    document.getElementById("res-best-note").textContent =
+      (isNewBest ? `NEW BEST MEDAL SAVED: ${medal}! ` : `Best Medal: ${bestMedal}. `) +
+      (nextStage ? `Unlocked: ${nextStage.code} — ${nextStage.title}!` : "All 5 Stages Complete!");
+
+    const nextBtn = document.getElementById("btn-next-stage");
+    if (nextBtn) {
+      if (nextStage) {
+        nextBtn.textContent = `Next: ${nextStage.title}`;
+        nextBtn.classList.remove("hidden");
+      } else {
+        nextBtn.classList.add("hidden");
+      }
+    }
   }
 
   formatTime(sec) {
@@ -421,9 +970,40 @@ class LanternLightGame {
     return `${m}:${String(s).padStart(2, "0")}`;
   }
 
-  getCurrentTargetPos() {
-    const clue = CLUES[this.clueIndex];
-    return this.terrain.toThreePos(this.terrain.meta.landmarks[clue.key]);
+  updateEscortHeli(dt) {
+    if (!this.currentStage.escortHeli || !this.lantern2) return;
+    // Record Kestrel 1 breadcrumb trail every 24m
+    const lastPt = this.heliTrail[this.heliTrail.length - 1];
+    if (!lastPt || lastPt.distanceTo(this.flight.pos) > 24) {
+      this.heliTrail.push(this.flight.pos.clone());
+      if (this.heliTrail.length > 60) this.heliTrail.shift();
+    }
+
+    // Follow trail smoothly
+    const target = this.heliTrail[0] || this.flight.pos;
+    const distToJet = this.lantern2.position.distanceTo(this.flight.pos);
+    const heliSpeed = distToJet > 140 ? 78 : 54;
+    const toTarget = new THREE.Vector3().subVectors(target, this.lantern2.position);
+    const dist = toTarget.length();
+    if (dist < 20 && this.heliTrail.length > 1) {
+      this.heliTrail.shift();
+    } else if (dist > 2) {
+      toTarget.divideScalar(dist);
+      this.lantern2.position.addScaledVector(toTarget, Math.min(dist, heliSpeed * dt));
+      const minH = Math.max(this.terrain.getHeight(this.lantern2.position.x, this.lantern2.position.z), this.terrain.waterLevel) + 18;
+      if (this.lantern2.position.y < minH) this.lantern2.position.y = minH;
+      this.lantern2.lookAt(target.x, this.lantern2.position.y, target.z);
+    }
+    if (this.lanternRotor) this.lanternRotor.rotation.y += dt * 24;
+
+    // Check if Lantern 2 is exposed to active radar beam
+    this.heliExposedNow = this.radar.isPointExposed(this.lantern2.position);
+    if (this.heliExposedNow) {
+      this.heliHealth = Math.max(0, this.heliHealth - dt * 18);
+      if (this.heliHealth <= 0) {
+        this.triggerCheckpointRetry("Lantern 2 Radar Damage");
+      }
+    }
   }
 
   updateHUD(radarState) {
@@ -431,50 +1011,53 @@ class LanternLightGame {
     document.getElementById("hud-spd").textContent = String(Math.round(this.flight.speed));
     const fuelPct = Math.round(this.flight.fuel);
     document.getElementById("hud-fuel-pct").textContent = `${fuelPct}%`;
-    const fb = document.getElementById("hud-fuel-bar");
-    if (fb) fb.style.width = `${fuelPct}%`;
+    document.getElementById("hud-fuel-bar").style.width = `${fuelPct}%`;
 
     const multEl = document.getElementById("hud-mult");
-    if (multEl) {
-      multEl.textContent = `${this.flight.lowAltMult.toFixed(1)}x`;
-      multEl.parentElement?.classList.toggle("boosted", this.flight.lowAltMult > 1.35);
-    }
+    multEl.textContent = `${this.flight.lowAltMult.toFixed(1)}x`;
+    multEl.parentElement?.classList.toggle("boosted", this.flight.lowAltMult > 1.35);
 
     document.getElementById("hud-score").textContent = String(Math.round(this.flight.score));
     document.getElementById("hud-time").textContent = this.formatTime(this.missionTime);
 
-    // Radar stealth pill
+    if (this.currentStage.escortHeli) {
+      const hp = Math.round(this.heliHealth);
+      document.getElementById("hud-heli-pct").textContent = `${hp}%`;
+      document.getElementById("hud-heli-bar").style.width = `${hp}%`;
+      document.getElementById("heli-health-chip")?.classList.toggle("danger", this.heliExposedNow);
+      document.getElementById("heli-warn-banner")?.classList.toggle("hidden", !this.heliExposedNow);
+    }
+
+    if (this.currentStage.storm) {
+      const vp = Math.round(this.visibilityPct);
+      document.getElementById("hud-vis-pct").textContent = `${vp}%`;
+      document.getElementById("hud-vis-bar").style.width = `${vp}%`;
+    }
+
     const pill = document.getElementById("stealth-pill");
     const status = document.getElementById("stealth-status");
-    const bar = document.getElementById("detect-bar");
-    if (bar) bar.style.width = `${Math.round(radarState.detection)}%`;
-    if (pill && status) {
-      pill.classList.remove("shadow", "exposed", "decoy");
-      if (radarState.decoyActive) {
-        pill.classList.add("decoy");
-        status.textContent = "RADARS DISTRACTED";
-      } else if (radarState.exposed) {
-        pill.classList.add("exposed");
-        status.textContent = "RADAR TRACKING";
-      } else {
-        pill.classList.add("shadow");
-        status.textContent = "RADAR SHADOW";
-      }
+    document.getElementById("detect-bar").style.width = `${Math.round(radarState.detection)}%`;
+    pill.classList.remove("shadow", "exposed", "decoy");
+    if (radarState.decoyActive) {
+      pill.classList.add("decoy");
+      status.textContent = "RADARS DISTRACTED";
+    } else if (radarState.exposed) {
+      pill.classList.add("exposed");
+      status.textContent = "RADAR TRACKING";
+    } else {
+      pill.classList.add("shadow");
+      status.textContent = this.currentStage.storm ? "STORM SHADOW" : "RADAR SHADOW";
     }
 
     const decoyBanner = document.getElementById("decoy-banner");
-    if (decoyBanner) {
-      decoyBanner.classList.toggle("hidden", !radarState.decoyActive);
-      const dtEl = document.getElementById("decoy-timer");
-      if (dtEl) dtEl.textContent = String(Math.ceil(this.radar.decoyTimeLeft));
-    }
+    decoyBanner.classList.toggle("hidden", !radarState.decoyActive);
+    document.getElementById("decoy-timer").textContent = String(Math.ceil(this.radar.decoyTimeLeft));
 
     document.getElementById("sam-banner")?.classList.toggle("hidden", !radarState.samLocked);
-    document.getElementById("terrain-banner")?.classList.toggle("hidden", this.flight.agl >= 20);
+    document.getElementById("terrain-banner")?.classList.toggle("hidden", this.flight.agl >= 22);
 
-    // Subtle bearing hint after 25s timeout on a clue
     const hintBox = document.getElementById("hint-compass");
-    if (hintBox) {
+    if (hintBox && this.currentStage.id !== "training") {
       if (this.clueTimer > 25) {
         hintBox.classList.remove("hidden");
         const target = this.getCurrentTargetPos();
@@ -484,8 +1067,7 @@ class LanternLightGame {
         let rel = targetYaw - this.flight.yaw;
         while (rel > Math.PI) rel -= Math.PI * 2;
         while (rel < -Math.PI) rel += Math.PI * 2;
-        const arrow = document.getElementById("hint-arrow");
-        if (arrow) arrow.style.transform = `rotate(${(-rel * 180) / Math.PI}deg)`;
+        document.getElementById("hint-arrow").style.transform = `rotate(${(-rel * 180) / Math.PI}deg)`;
       } else {
         hintBox.classList.add("hidden");
       }
@@ -502,9 +1084,7 @@ class LanternLightGame {
     requestAnimationFrame((t) => this.loop(t));
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
-    this.elapsed += dt;
 
-    // Track FPS
     this.fpsFrames++;
     if (now - this.fpsLast >= 500) {
       this.currentFps = Math.round((this.fpsFrames * 1000) / (now - this.fpsLast));
@@ -512,10 +1092,15 @@ class LanternLightGame {
       this.fpsLast = now;
     }
 
-    this.terrain.update(dt, this.elapsed);
+    this.step(dt);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  step(dt) {
+    this.elapsed += dt;
+    this.terrain.update(dt, this.elapsed, this.camera.position, this.sun);
 
     if (this.state === "title") {
-      // Scenic camera flyover of Tsering Gap & Kestrel 1
       const t = this.elapsed * 0.22;
       this.camera.position.set(
         this.flight.pos.x + Math.sin(t) * 55,
@@ -528,11 +1113,31 @@ class LanternLightGame {
       this.missionTime += dt;
       this.clueTimer += dt;
 
+      if (this.juniperTipTimer > 0 && this.currentStage.id !== "training") {
+        this.juniperTipTimer -= dt;
+        if (this.juniperTipTimer <= 0) {
+          document.getElementById("juniper-panel")?.classList.add("hidden");
+        }
+      }
+
+      // Stage 4 storm gusts & visibility meter
+      if (this.currentStage.storm) {
+        const gustWave = Math.sin(this.elapsed * 0.65) * Math.cos(this.elapsed * 0.27);
+        this.windX = gustWave * 14;
+        const baseVis = 42 + Math.sin(this.elapsed * 0.4) * 18 + this.terrain.lightningFlash * 35;
+        this.visibilityPct = THREE.MathUtils.clamp(baseVis, 22, 95);
+        this.scene.fog.density = 0.0021 - (this.visibilityPct / 100) * 0.0008;
+      } else {
+        this.windX = 0;
+        this.visibilityPct = 100;
+      }
+
       this.flight.update(
         dt,
         this.camera,
         (reason) => this.triggerCheckpointRetry(reason),
-        () => this.triggerCheckpointRetry("Fuel Depleted")
+        () => this.triggerCheckpointRetry("Fuel Depleted"),
+        this.windX
       );
 
       if (this.state === "playing") {
@@ -543,21 +1148,28 @@ class LanternLightGame {
           this.sound.radarPing(rState.detection / 100, rState.samLocked);
         }
 
-        // Check landmark clue progression
-        const target = this.getCurrentTargetPos();
-        const horizDist = Math.hypot(this.flight.pos.x - target.x, this.flight.pos.z - target.z);
-        const clue = CLUES[this.clueIndex];
-        if (horizDist < clue.radius) {
-          if (this.clueIndex < CLUES.length - 1) {
-            const nextIdx = this.clueIndex + 1;
-            this.setClue(nextIdx);
-            if (CLUES[nextIdx].checkpoint) {
-              this.saveCheckpoint(nextIdx);
+        if (this.currentStage.escortHeli) {
+          this.updateEscortHeli(dt);
+        }
+
+        if (this.currentStage.id === "training") {
+          this.updateTraining(dt, rState);
+        } else if (this.state === "playing") {
+          const target = this.getCurrentTargetPos();
+          const horizDist = Math.hypot(this.flight.pos.x - target.x, this.flight.pos.z - target.z);
+          const clue = this.stageClues[this.clueIndex];
+          if (clue && horizDist < clue.radius) {
+            if (this.clueIndex < this.stageClues.length - 1) {
+              const nextIdx = this.clueIndex + 1;
+              this.setClue(nextIdx);
+              if (this.stageClues[nextIdx].checkpoint) {
+                this.saveCheckpoint(nextIdx);
+              } else {
+                this.sound.checkpointChime();
+              }
             } else {
-              this.sound.checkpointChime();
+              this.beginHandoff();
             }
-          } else {
-            this.beginHandoff();
           }
         }
 
@@ -565,28 +1177,27 @@ class LanternLightGame {
       }
     } else if (this.state === "retrying") {
       this.retryTimer -= dt;
-      if (this.retryTimer <= 0) {
-        this.restoreCheckpoint();
-      }
+      if (this.retryTimer <= 0) this.restoreCheckpoint();
     } else if (this.state === "handoff") {
       this.handoffTimer -= dt;
-      const sp = this.terrain.toThreePos(this.terrain.meta.landmarks.sparrowSite);
-      // Lantern 2 swoops in and hovers above Sparrow's smoke!
+      const sp = this.currentStage.id === "stage2"
+        ? new THREE.Vector3(this.terrain.meta.landmarks.start.x, 42, 740)
+        : this.terrain.smokeOrigin.clone();
       if (this.lantern2) {
         const hoverPos = new THREE.Vector3(sp.x + 12, sp.y + 18, sp.z + 10);
         this.lantern2.position.lerp(hoverPos, Math.min(1, dt * 1.4));
         this.lantern2.lookAt(sp.x, sp.y + 14, sp.z);
         if (this.lanternRotor) this.lanternRotor.rotation.y += dt * 24;
       }
-      // Kestrel 1 banks overhead
       this.flight.pos.x += Math.cos(this.elapsed * 0.9) * 35 * dt;
       this.flight.pos.z -= 28 * dt;
       this.flight.pos.y += 6 * dt;
       this.flight.root.position.copy(this.flight.pos);
       this.flight.root.rotation.set(0.08, this.flight.yaw - 0.3, 0.45, "YXZ");
 
-      // Camera frames Lantern 2 arriving over Sparrow's orange smoke
-      const hCamX = sp.x + 64, hCamZ = sp.z + 78; const hCamY = Math.max(sp.y + 36, this.terrain.getHeight(hCamX, hCamZ) + 22); this.camera.position.lerp(new THREE.Vector3(hCamX, hCamY, hCamZ), Math.min(1, dt * 2.5));
+      const hCamX = sp.x + 64, hCamZ = sp.z + 78;
+      const hCamY = Math.max(sp.y + 36, this.terrain.getHeight(hCamX, hCamZ) + 22);
+      this.camera.position.lerp(new THREE.Vector3(hCamX, hCamY, hCamZ), Math.min(1, dt * 2.5));
       this.camera.lookAt(sp.x + 5, sp.y + 16, sp.z);
 
       if (this.handoffTimer <= 0) {
@@ -594,7 +1205,6 @@ class LanternLightGame {
       }
     }
 
-    this.renderer.render(this.scene, this.camera);
   }
 }
 
