@@ -29,6 +29,31 @@ export const STAGES = [
     },
   },
   {
+    id: "freeflight",
+    chapter: 1,
+    order: 0.5,
+    code: "FREE FLIGHT",
+    title: "Free Flight & Landing Practice",
+    shortDesc: "Fly freely around Kestrel Base, practice Runway 36 landings, gear, flaps, brakes & touchdown grading!",
+    safeMode: false,
+    isFreeFlight: true,
+    hasNvg: true,
+    fuelBurnMult: 0.25,
+    flares: 4,
+    decoyEnabled: false,
+    heliEscort: false,
+    windX: 0,
+    juniperTip: "Welcome to Free Flight! Runway 36 is straight ahead — lower GEAR (L) and FLAPS (V), follow the 2-white / 2-red PAPI lights, touch down smoothly, and BRAKE (B)!",
+    startPos: { x: -17, y: 56, z: 1010, yaw: 0 },
+    clues: [],
+    radarSites: [],
+    atmosphere: {
+      skyTop: 0x3b82f6, skyHorizon: 0xdbeafe, fogColor: 0xdbeafe, fogDensity: 0.00045,
+      sunColor: 0xfff1d0, sunIntensity: 2.3, sunPos: [-450, 420, -680],
+      hemiSky: 0xbde0fe, hemiGround: 0x52657a, hemiIntensity: 1.05,
+    },
+  },
+  {
     id: "stage1",
     chapter: 1,
     order: 1,
@@ -220,11 +245,12 @@ export const TRAINING_LESSONS = [
   { id: "night_vision", num: 9, title: "Ch.2: Night Vision (NVG)", highlight: "#btn-nvg", prompt: "Chapter 2 skill! On moonlit night missions, tap NVG (or press N) to switch on green Night Vision goggles so peaks and searchlights pop!", praise: "Night Vision online! You'll spot ridges and searchlights in the dark." },
   { id: "supply_drop", num: 10, title: "Ch.2: Parachute Supply Drops", highlight: "#btn-drop", prompt: "Stranded climbers need supplies! Fly toward the bullseye rings on the Frozen Lake and tap DROP (or press G) to release a parachute crate!", praise: "Supply crate away! Watch wind drift on Stage 8 for Gold bullseyes." },
   { id: "avalanche_speed", num: 11, title: "Ch.2: Avalanche Escape Speed", highlight: ".throttle-wrap", prompt: "Final skill! On Avalanche Ridge you must outrun a rolling snow wall. Push throttle past 72% (speed > 85) and hold steady for 1.5 seconds!", praise: "Blazing speed! You're officially ready for Chapter 2: The Frozen Frontier!" },
+  { id: "landing", num: 12, title: "Landing at Kestrel Base", highlight: "#btn-gear", prompt: "Bring Kestrel 1 home! Line up with Runway 36, tap GEAR (L) and FLAPS (V), follow the PAPI lights (2 white / 2 red), touch down gently, and BRAKE (B) to a stop!", praise: "Smooth touchdown at Kestrel Base! You've mastered landing Kestrel 1!" },
 ];
 
 export class SaveStore {
   static load() {
-    let data = { wingsEarned: false, chapter2Complete: false, completed: {}, medals: {} };
+    let data = { wingsEarned: false, chapter2Complete: false, landingBonuses: {}, completed: {}, medals: {} };
     try {
       const raw = localStorage.getItem(SAVE_KEY_V2);
       if (raw) {
@@ -232,7 +258,7 @@ export class SaveStore {
         if (parsed && typeof parsed === "object") {
           data = {
             wingsEarned: Boolean(parsed.wingsEarned),
-            chapter2Complete: Boolean(parsed.chapter2Complete),
+            chapter2Complete: Boolean(parsed.chapter2Complete), landingBonuses: parsed.landingBonuses || {},
             completed: parsed.completed || {},
             medals: parsed.medals || {},
           };
@@ -253,6 +279,18 @@ export class SaveStore {
       localStorage.setItem(SAVE_KEY_V2, JSON.stringify(data));
       if (data.medals.stage1) localStorage.setItem(LEGACY_S1_KEY, data.medals.stage1);
     } catch (_) {}
+  }
+
+  static recordLandingBonus(stageId, grade) {
+    const data = SaveStore.load();
+    if (!data.landingBonuses) data.landingBonuses = {};
+    const rank = { FIRM: 1, GOOD: 2, BUTTER: 3 };
+    const prev = data.landingBonuses[stageId];
+    if (!prev || (rank[grade] || 0) >= (rank[prev] || 0)) {
+      data.landingBonuses[stageId] = grade;
+    }
+    SaveStore.save(data);
+    return data;
   }
 
   static markWingsEarned() {
@@ -276,7 +314,7 @@ export class SaveStore {
 
   static isStageUnlocked(stageId, data = null) {
     const d = data || this.load();
-    if (stageId === "training" || stageId === "stage1") return true;
+    if (stageId === "training" || stageId === "freeflight" || stageId === "stage1") return true;
     const idx = STAGES.findIndex((s) => s.id === stageId);
     if (idx <= 1) return true;
     const prevId = STAGES[idx - 1].id;

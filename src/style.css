@@ -591,3 +591,135 @@ html, body, #app {
 .drop-chip { border-color: rgba(251, 191, 36, 0.55); }
 .rescue-chip { border-color: rgba(52, 211, 153, 0.65); }
 .medal-badge.ch2 { background: linear-gradient(135deg, #38bdf8, #818cf8, #fbbf24); color: #0f172a; }
+
+/* Terrain-proximity screen-edge warning tint */
+.terrain-warn-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0;
+  transition: opacity 0.14s ease-out;
+  box-shadow: inset 0 0 85px 22px rgba(239, 68, 68, 0.72), inset 0 0 28px 6px rgba(245, 158, 11, 0.45);
+}
+
+/* Landing Approach HUD */
+.landing-hud {
+  position: fixed;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(11, 19, 32, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #f1f5f9;
+  font-size: 12px;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.landing-prompt {
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.16);
+  padding: 2px 8px;
+  border-radius: 999px;
+  animation: pulseLanding 1.4s ease-in-out infinite;
+}
+@keyframes pulseLanding {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+.lh-item strong { color: #38bdf8; margin-left: 3px; }
+.lh-papi {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(148, 163, 184, 0.3);
+}
+.papi-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  background: #fefce8;
+  box-shadow: 0 0 6px rgba(254, 252, 232, 0.8);
+}
+.papi-dot.red {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.9);
+}
+#papi-label { font-size: 11px; margin-left: 4px; color: #fde68a; }
+
+/* Touchdown Grade Toast */
+.touchdown-toast {
+  position: fixed;
+  top: 112px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  text-align: center;
+  padding: 10px 22px;
+  border-radius: 14px;
+  background: rgba(11, 19, 32, 0.92);
+  border: 2px solid #34d399;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.td-grade {
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #34d399;
+}
+.td-meta {
+  font-size: 12px;
+  color: #cbd5e1;
+  margin-top: 2px;
+}
+
+/* Landing action buttons */
+.gear-btn.active { background: linear-gradient(180deg, rgba(16, 185, 129, 0.42), rgba(6, 95, 70, 0.65)); border-color: #34d399; }
+.flaps-btn.active { background: linear-gradient(180deg, rgba(56, 189, 248, 0.42), rgba(3, 105, 161, 0.65)); border-color: #38bdf8; }
+.brake-btn { border-color: rgba(248, 113, 113, 0.65); }
+.brake-btn.active { background: linear-gradient(180deg, rgba(239, 68, 68, 0.55), rgba(153, 27, 27, 0.78)); border-color: #f87171; }
+
+/* Optional Return to Base button & bonus badge on Results */
+.btn-rtb {
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #022c22;
+  font-weight: 800;
+  border: none;
+  border-radius: 10px;
+  padding: 10px 16px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.btn-rtb:hover { filter: brightness(1.08); }
+.res-landing-bonus {
+  margin: 8px 0 4px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+@media (max-width: 900px) {
+  .landing-hud {
+    top: 48px;
+    gap: 8px;
+    padding: 4px 10px;
+    font-size: 10.5px;
+  }
+  .papi-dot { width: 7px; height: 7px; }
+}

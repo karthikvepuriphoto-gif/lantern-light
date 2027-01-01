@@ -66,6 +66,7 @@ export class VarunaTerrain {
     this.half = this.worldSize * 0.5;
     this.step = this.worldSize / (this.gridRes - 1);
     this.waterLevel = this.meta.waterLevel;
+    this.flattenRunwayArea();
 
     const loader = new THREE.TextureLoader();
     const loadTex = (url, isColor = false) =>
@@ -85,6 +86,36 @@ export class VarunaTerrain {
       loadTex("./textures/cliff_rough.jpg", false),
     ]);
     this.textures = { diffuse, normal, rough };
+  }
+
+  flattenRunwayArea() {
+    // Smoothly flatten Kestrel Base Runway 36 (x=-17, z=580..900 -> heightmap by=-z=-900..-580) to y=24.0
+    const rx = -17.0;
+    const rzMin = 480.0;
+    const rzMax = 880.0;
+    const flatHalfW = 28.0;
+    const rampW = 55.0;
+    const rampZ = 60.0;
+    const targetH = 24.0;
+    const res = this.gridRes;
+    for (let iy = 0; iy < res; iy++) {
+      const by = -this.half + iy * this.step;
+      const wz = -by;
+      let dz = 0;
+      if (wz < rzMin) dz = rzMin - wz;
+      else if (wz > rzMax) dz = wz - rzMax;
+      if (dz >= rampZ) continue;
+      const fz = dz <= 0 ? 1.0 : 0.5 * (1 + Math.cos((Math.PI * dz) / rampZ));
+      for (let ix = 0; ix < res; ix++) {
+        const wx = -this.half + ix * this.step;
+        const dx = Math.max(0, Math.abs(wx - rx) - flatHalfW);
+        if (dx >= rampW) continue;
+        const fx = dx <= 0 ? 1.0 : 0.5 * (1 + Math.cos((Math.PI * dx) / rampW));
+        const w = fx * fz;
+        const idx = iy * res + ix;
+        this.heights[idx] = this.heights[idx] * (1 - w) + targetH * w;
+      }
+    }
   }
 
   getHeight(x, z) {

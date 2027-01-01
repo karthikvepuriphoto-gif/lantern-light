@@ -5,6 +5,8 @@ import { RadarSystem } from "./radar.js";
 import { FlightController } from "./flight.js";
 import { SoundEngine } from "./audio.js";
 import { Chapter2System } from "./chapter2.js";
+import { KestrelRunway, RUNWAY } from "./landing.js";
+import { CrashFX } from "./crashfx.js";
 import { STAGES, TRAINING_LESSONS, SaveStore, getStageClues, getStageRadarSpecs } from "./stages.js";
 
 class LanternLightGame {
@@ -30,6 +32,8 @@ class LanternLightGame {
     this.radar = new RadarSystem(this.scene, this.terrain);
     this.flight = new FlightController(this.scene, this.terrain, this.sound);
     this.ch2 = new Chapter2System(this.scene, this.terrain);
+    this.runway = new KestrelRunway(this.scene);
+    this.crashFx = new CrashFX(this.scene);
 
     this.lantern2 = null;
     this.lanternRotor = null;
@@ -63,6 +67,10 @@ class LanternLightGame {
     this.rescuedCount = 0;
     this.avalancheTimeLeft = 42;
     this.avalancheDist = 210;
+    this.isRtbMode = false;
+    this.lastRtbGrade = null;
+    this.pendingCrashReason = "";
+    this.papiState = { angleDeg: 5.8, whiteCount: 2, papiStates: ["white", "white", "red", "red"], glideStatus: "ON GLIDE" };
 
     // Training state
     this.lessonIndex = 0;
@@ -154,7 +162,47 @@ class LanternLightGame {
       sel.appendChild(opt);
     }
     sel.addEventListener("change", () => {
-      if (this.currentStage.id === "training") {
+      // Landing HUD (Airspeed, AGL, VSI, PAPI dots, LANDING prompt)
+    const isL12 = this.currentStage.id === "training" && TRAINING_LESSONS[this.lessonIndex]?.id === "landing";
+    const linedUp = this.runway.isLinedUp(this.flight.pos, this.flight.yaw);
+    const showLandingHud = linedUp || this.flight.onGround || this.isRtbMode || this.currentStage.isFreeFlight || isL12;
+    const lhEl = document.getElementById("landing-hud");
+    if (lhEl) {
+      lhEl.classList.toggle("hidden", !showLandingHud);
+      if (showLandingHud) {
+        const iasEl = document.getElementById("lh-ias");
+        const aglEl = document.getElementById("lh-agl");
+        const vsiEl = document.getElementById("lh-vsi");
+        const prEl = document.getElementById("landing-prompt");
+        const plEl = document.getElementById("papi-label");
+        if (iasEl) iasEl.textContent = String(Math.round(this.flight.speed));
+        if (aglEl) aglEl.textContent = `${Math.max(0, Math.round(this.flight.agl))}m`;
+        if (vsiEl) {
+          const vs = this.flight.verticalSpeed;
+          vsiEl.textContent = `${vs >= 0 ? "+" : ""}${vs.toFixed(1)} m/s`;
+        }
+        if (prEl) prEl.textContent = this.flight.onGround ? "ON RUNWAY · BRAKE" : (linedUp ? "LANDING · RWY 36" : "APPROACH · RWY 36");
+        if (plEl) plEl.textContent = this.papiState.glideStatus;
+        for (let i = 0; i < 4; i++) {
+          const dot = document.getElementById(`papi-${i}`);
+          if (dot) dot.classList.toggle("red", this.papiState.papiStates[i] === "red");
+        }
+      }
+    }
+
+    // Terrain-proximity screen-edge warning tint
+    const tw = document.getElementById("terrain-warn-overlay");
+    if (tw) {
+      const safeApproach = this.flight.onGround || (this.flight.gearDown && linedUp);
+      if (!safeApproach && !this.currentStage.safeMode && this.flight.agl < 22) {
+        const inten = THREE.MathUtils.clamp((22 - this.flight.agl) / 18, 0, 1);
+        tw.style.opacity = String((inten * 0.85).toFixed(2));
+      } else {
+        tw.style.opacity = "0";
+      }
+    }
+
+    if (this.currentStage.id === "training") {
         this.startTrainingLesson(Number(sel.value));
       }
     });
@@ -201,11 +249,14 @@ class LanternLightGame {
           : '<span class="mc-badge start-here">START HERE</span>';
       } else if (st.isCh2Training) {
         badgeHtml = '<span class="mc-badge start-here">CH.2 LESSONS</span>';
+      } else if (st.id === "freeflight") {
+        badgeHtml = '<span class="mc-badge open">PRACTICE</span>';
       } else if (!unlocked) {
         badgeHtml = '<span class="mc-badge locked">🔒 LOCKED</span>';
       } else if (save.medals[st.id]) {
-        const m = save.medals[st.id];
-        badgeHtml = `<span class="mc-badge ${m.toLowerCase()}">${m}</span>`;
+        const medal = save.medals[st.id];
+        const lStar = save.landingBonuses?.[st.id] ? " ★" : "";
+        badgeHtml = `<span class="mc-badge ${medal.toLowerCase()}">${medal}${lStar}</span>`;
       } else {
         badgeHtml = '<span class="mc-badge open">READY</span>';
       }
@@ -285,17 +336,21 @@ class LanternLightGame {
     document.getElementById("btn-play-again")?.addEventListener("click", () => this.startStage(this.currentStage.id));
     document.getElementById("btn-back-title")?.addEventListener("click", () => this.returnToMissionSelect());
     document.getElementById("btn-next-stage")?.addEventListener("click", () => {
-      const nextIdx = this.currentStage.order + 1;
-      if (nextIdx < STAGES.length) {
-        this.startStage(STAGES[nextIdx].id);
+      const nextStage = STAGES.find((s) => s.order === Math.floor(this.currentStage.order) + 1);
+      if (nextStage) {
+        this.startStage(nextStage.id);
       } else {
         this.returnToMissionSelect();
       }
     });
+    document.getElementById("btn-rtb")?.addEventListener("click", () => this.startReturnToBase());
 
     document.getElementById("tab-ch1")?.addEventListener("click", () => this.setChapterTab(1));
     document.getElementById("tab-ch2")?.addEventListener("click", () => this.setChapterTab(2));
     document.getElementById("btn-nvg")?.addEventListener("click", () => this.toggleNvg());
+    document.getElementById("btn-gear")?.addEventListener("click", () => this.toggleGear());
+    document.getElementById("btn-flaps")?.addEventListener("click", () => this.toggleFlaps());
+    document.getElementById("btn-brake")?.addEventListener("click", () => this.toggleBrake());
     document.getElementById("btn-drop")?.addEventListener("click", () => this.triggerSupplyDrop());
     document.getElementById("btn-flares")?.addEventListener("click", () => this.triggerFlares());
     document.getElementById("btn-decoy")?.addEventListener("click", () => this.triggerDecoy());
@@ -317,6 +372,9 @@ class LanternLightGame {
         if (e.code === "KeyF") this.triggerFlares();
         if (e.code === "KeyX") this.triggerDecoy();
         if (e.code === "KeyN") this.toggleNvg();
+      if (e.code === "KeyL") this.toggleGear();
+      if (e.code === "KeyV") this.toggleFlaps();
+      if (e.code === "KeyB") this.toggleBrake();
         if (e.code === "KeyG") this.triggerSupplyDrop();
         if (e.code === "KeyP" || e.code === "Escape") this.setPaused(true);
       } else if (this.state === "paused") {
@@ -531,9 +589,23 @@ class LanternLightGame {
     this.flight.fuelBurnMult = st.fuelBurnMult ?? 1.0;
     this.flight.flaresLeft = st.flares;
     this.flight.score = 0;
-    this.flight.placeAt(startX, startY, startZ, 0, st.fuelStart);
+    if (this.currentStage.startPos) {
+      const sp = this.currentStage.startPos;
+      this.flight.placeAt(sp.x, sp.y, sp.z, sp.yaw || 0, 100);
+      if (this.currentStage.isFreeFlight) { this.flight.throttle = 0.36; this.flight.speed = 54; }
+    } else {
+      this.flight.placeAt(startX, startY, startZ, 0, st.fuelStart);
+    }
 
-    this.checkpoint = { x: startX, y: startY, z: startZ, yaw: 0, clueIndex: 0, fuel: st.fuelStart };
+    const cpx = this.currentStage.startPos ? this.currentStage.startPos.x : startX;
+    const cpy = this.currentStage.startPos ? this.currentStage.startPos.y : startY;
+    const cpz = this.currentStage.startPos ? this.currentStage.startPos.z : startZ;
+    this.checkpoint = { x: cpx, y: cpy, z: cpz, yaw: 0, clueIndex: 0, fuel: st.fuelStart || 100 };
+    if (this.currentStage.isFreeFlight) {
+      document.getElementById("radio-speaker").textContent = "KESTREL BASE · TOWER";
+      document.getElementById("clue-step").textContent = "FREE FLIGHT";
+      document.getElementById("radio-text").textContent = "Runway 36 cleared for touch-and-go or full-stop landing! Drop GEAR (L), FLAPS (V), and BRAKE (B).";
+    }
 
     // Stage 2 Helicopter Escort setup
     this.heliHealth = 100;
@@ -631,7 +703,7 @@ class LanternLightGame {
     if (tag) tag.textContent = `LESSON ${lesson.num}/${TRAINING_LESSONS.length}: ${lesson.title}`;
     if (txt) txt.textContent = lesson.prompt;
     if (picker) picker.value = String(idx);
-    gradBtn?.classList.toggle("hidden", lesson.id !== "medals" && lesson.id !== "avalanche_speed");
+    gradBtn?.classList.toggle("hidden", lesson.id !== "medals" && lesson.id !== "avalanche_speed" && lesson.id !== "landing");
 
     this.setHighlight(lesson.highlight);
     this.sound.speak(lesson.prompt);
@@ -645,8 +717,9 @@ class LanternLightGame {
     document.getElementById("clue-step").textContent = `LESSON ${lesson.num}/${TRAINING_LESSONS.length}`;
     document.getElementById("radio-text").textContent = `Goal: ${lesson.title}`;
 
-    const sx = lms.start.x;
-    const sz = -lms.start.y;
+    const sp = this.currentStage.startPos;
+    const sx = sp ? sp.x : lms.start.x;
+    const sz = sp ? sp.z : -lms.start.y;
 
     if (lesson.id === "steering") {
       this.flight.placeAt(sx, 86, sz, 0, 100);
@@ -702,8 +775,21 @@ class LanternLightGame {
       this.lessonSub = { dropped: false };
     } else if (lesson.id === "avalanche_speed") {
       this.ch2.clear();
+      this.runway.setApproachGuidesVisible(false);
       this.flight.placeAt(lms.frozenLake.x, 95, 580, 0, 100);
       this.lessonSub = { fastTime: 0 };
+    } else if (lesson.id === "landing") {
+      this.ch2.clear();
+      this.terrain.applyAtmosphere(this.currentStage.atmosphere, this.sun, this.hemi);
+      this.setNvg(false);
+      this.runway.setApproachGuidesVisible(true);
+      this.flight.setGear(false);
+      this.flight.setFlaps(false);
+      this.flight.setBraking(false);
+      this.flight.placeAt(RUNWAY.x, 56, 1010, 0, 100);
+      this.flight.throttle = 0.36;
+      this.flight.speed = 54;
+      this.lessonSub = { landed: false, stopped: false };
     }
   }
 
@@ -803,6 +889,20 @@ class LanternLightGame {
     document.getElementById("result-summary").textContent = "Capt. Juniper: Outstanding work, Pilot! You mastered radar shadows, flares, Decoy Wing, and radio clues. Ready for Stage 1!";
     document.getElementById("results-grid")?.classList.add("hidden");
     document.getElementById("res-best-note").textContent = "Wings Badge saved to Mission Select!";
+    const rtbBtn = document.getElementById("btn-rtb");
+    if (rtbBtn) {
+      const canRtb = this.currentStage.id !== "training" && !this.currentStage.isFreeFlight && !this.lastRtbGrade;
+      rtbBtn.classList.toggle("hidden", !canRtb);
+    }
+    const lbEl = document.getElementById("res-landing-bonus");
+    if (lbEl) {
+      if (this.lastRtbGrade) {
+        lbEl.textContent = `★ KESTREL BASE LANDING BONUS: ${this.lastRtbGrade.grade} (+${this.lastRtbGrade.points} pts · +1 ★)`;
+        lbEl.classList.remove("hidden");
+      } else {
+        lbEl.classList.add("hidden");
+      }
+    }
     const nextBtn = document.getElementById("btn-next-stage");
     if (nextBtn) {
       nextBtn.textContent = "Start Stage 1: Whiteout Valley";
@@ -854,19 +954,37 @@ class LanternLightGame {
     }
   }
 
-  triggerCheckpointRetry(reason) {
+  triggerCheckpointRetry(reason, isCrash = true) {
     if (this.state !== "playing" || this.currentStage.safeMode) return;
+    this.sound.setEngine(0, false);
+    const tw = document.getElementById("terrain-warn-overlay");
+    if (tw) tw.style.opacity = "0";
+
+    if (isCrash) {
+      this.state = "crashing";
+      this.pendingCrashReason = reason;
+      this.flight.modelWrap.visible = false;
+      this.crashFx.trigger(this.flight.pos, this.terrain, this.resolvedQuality);
+      this.sound.crashBoom();
+      return;
+    }
+
     this.state = "retrying";
     this.retryTimer = 1.4;
-    this.sound.setEngine(0, false);
     this.sound.tone(180, 0.25, "sawtooth", 0.08);
-    document.getElementById("retry-reason").textContent = reason;
+    const rt = document.getElementById("retry-title");
+    if (rt) rt.textContent = "Kestrel 1 down – pilot safe!";
+    document.getElementById("retry-reason").textContent = `${reason} · Returning to last checkpoint...`;
     document.getElementById("retry-banner")?.classList.remove("hidden");
   }
 
   restoreCheckpoint() {
     document.getElementById("retry-banner")?.classList.add("hidden");
+    this.crashFx.reset();
     const cp = this.checkpoint;
+    this.flight.setGear(false);
+    this.flight.setFlaps(false);
+    this.flight.setBraking(false);
     this.flight.placeAt(cp.x, cp.y, cp.z, cp.yaw, Math.max(cp.fuel, 48));
     this.flight.flaresLeft = Math.max(this.flight.flaresLeft, 2);
     this.radar.reset(true, this.currentStage.decoyUses);
@@ -921,6 +1039,67 @@ class LanternLightGame {
     this.renderer.toneMappingExposure = this.nvgEnabled ? 1.85 : 1.08;
   }
 
+  toggleGear() {
+    if (this.state !== "playing") return false;
+    this.flight.setGear(!this.flight.gearDown);
+    this.sound.tone(this.flight.gearDown ? 320 : 480, 0.1, "triangle", 0.06);
+    this.updateActionButtons();
+    return this.flight.gearDown;
+  }
+
+  toggleFlaps() {
+    if (this.state !== "playing") return false;
+    this.flight.setFlaps(!this.flight.flapsDown);
+    this.sound.tone(this.flight.flapsDown ? 390 : 520, 0.08, "sine", 0.05);
+    this.updateActionButtons();
+    return this.flight.flapsDown;
+  }
+
+  toggleBrake() {
+    if (this.state !== "playing") return false;
+    this.flight.setBraking(!this.flight.braking);
+    this.sound.tone(this.flight.braking ? 240 : 340, 0.07, "square", 0.04);
+    this.updateActionButtons();
+    return this.flight.braking;
+  }
+
+  showTouchdownToast(td) {
+    const toast = document.getElementById("touchdown-toast");
+    const gEl = document.getElementById("td-grade");
+    const mEl = document.getElementById("td-meta");
+    if (!toast || !gEl || !mEl) return;
+    gEl.textContent = `${td.grade} LANDING!`;
+    gEl.style.color = td.color;
+    toast.style.borderColor = td.color;
+    mEl.textContent = `Sink ${td.sinkRate} m/s · Center ${td.offset}m · ${td.speed} kt · +${td.points} pts`;
+    toast.classList.remove("hidden");
+    setTimeout(() => toast.classList.add("hidden"), 3800);
+  }
+
+  startReturnToBase() {
+    this.isRtbMode = true;
+    this.lastRtbGrade = null;
+    this.crashFx.reset();
+    this.radar.configureForStage([]);
+    this.radar.reset(false, 0);
+    this.ch2.clear();
+    this.runway.setApproachGuidesVisible(true);
+    this.flight.setGear(false);
+    this.flight.setFlaps(false);
+    this.flight.setBraking(false);
+    this.flight.placeAt(RUNWAY.x, 56, 1010, 0, Math.max(this.flight.fuel, 80));
+    this.flight.throttle = 0.38;
+    this.flight.speed = 56;
+    this.checkpoint = { x: RUNWAY.x, y: 56, z: 1010, yaw: 0, clueIndex: 0, fuel: 80 };
+    this.state = "playing";
+    this.showOnlyScreen("hud");
+    this.updateActionButtons();
+    document.getElementById("radio-speaker").textContent = "KESTREL BASE · TOWER";
+    document.getElementById("clue-step").textContent = "RETURN TO BASE";
+    document.getElementById("radio-text").textContent = "Cleared to land Runway 36! Lower GEAR (L), set FLAPS (V), follow the PAPI lights, and BRAKE (B) to earn your +★ Landing Bonus!";
+    this.showJuniperContextTip("Optional Return to Base! Lower GEAR (L) & FLAPS (V), line up with Runway 36, touch down gently, and BRAKE to a stop for a bonus ★!");
+  }
+
   toggleNvg() {
     if (!this.currentStage.hasNvg || this.state !== "playing") return false;
     this.setNvg(!this.nvgEnabled);
@@ -947,6 +1126,25 @@ class LanternLightGame {
   }
 
   updateActionButtons() {
+    const gBtn = document.getElementById("btn-gear");
+    const gSt = document.getElementById("gear-state");
+    if (gBtn) gBtn.classList.toggle("active", this.flight.gearDown);
+    if (gSt) gSt.textContent = this.flight.gearDown ? "DOWN" : "UP";
+
+    const flBtn = document.getElementById("btn-flaps");
+    const flSt = document.getElementById("flaps-state");
+    if (flBtn) flBtn.classList.toggle("active", this.flight.flapsDown);
+    if (flSt) flSt.textContent = this.flight.flapsDown ? "DOWN" : "UP";
+
+    const brBtn = document.getElementById("btn-brake");
+    const brSt = document.getElementById("brake-state");
+    const showBrake = this.flight.onGround || this.isRtbMode || this.currentStage.isFreeFlight || (this.currentStage.id === "training" && TRAINING_LESSONS[this.lessonIndex]?.id === "landing");
+    if (brBtn) {
+      brBtn.classList.toggle("hidden", !showBrake);
+      brBtn.classList.toggle("active", this.flight.braking);
+    }
+    if (brSt) brSt.textContent = this.flight.braking ? "ON" : "OFF";
+
     const fc = document.getElementById("flare-count");
     const fb = document.getElementById("btn-flares");
     if (fc) fc.textContent = this.currentStage.safeMode ? "∞" : String(this.flight.flaresLeft);
@@ -1071,8 +1269,21 @@ class LanternLightGame {
     document.getElementById("res-fuel").textContent = `${fuel}%`;
     document.getElementById("res-score").textContent = String(Math.max(0, score));
 
-    const nextIdx = this.currentStage.order + 1;
-    const nextStage = nextIdx < STAGES.length ? STAGES[nextIdx] : null;
+    const nextStage = STAGES.find((s) => s.order === Math.floor(this.currentStage.order) + 1) || null;
+    const rtbBtnShow = document.getElementById("btn-rtb");
+    if (rtbBtnShow) {
+      const canRtb = this.currentStage.id !== "training" && !this.currentStage.isFreeFlight && !this.lastRtbGrade;
+      rtbBtnShow.classList.toggle("hidden", !canRtb);
+    }
+    const lbElShow = document.getElementById("res-landing-bonus");
+    if (lbElShow) {
+      if (this.lastRtbGrade) {
+        lbElShow.textContent = `★ KESTREL BASE LANDING BONUS: ${this.lastRtbGrade.grade} (+${this.lastRtbGrade.points} pts · +1 ★)`;
+        lbElShow.classList.remove("hidden");
+      } else {
+        lbElShow.classList.add("hidden");
+      }
+    }
     document.getElementById("res-best-note").textContent =
       (isNewBest ? `NEW BEST MEDAL SAVED: ${medal}! ` : `Best Medal: ${bestMedal}. `) +
       (nextStage ? `Unlocked: ${nextStage.code} — ${nextStage.title}!` : "All 5 Stages Complete!");
@@ -1125,7 +1336,7 @@ class LanternLightGame {
     if (this.heliExposedNow) {
       this.heliHealth = Math.max(0, this.heliHealth - dt * 18);
       if (this.heliHealth <= 0) {
-        this.triggerCheckpointRetry("Lantern 2 Radar Damage");
+        this.triggerCheckpointRetry("Lantern 2 Radar Damage", false);
       }
     }
   }
@@ -1283,13 +1494,49 @@ class LanternLightGame {
         this.flight.lowAltMult = Math.max(this.flight.lowAltMult, gMult);
       }
 
+      const isL12 = this.currentStage.id === "training" && TRAINING_LESSONS[this.lessonIndex]?.id === "landing";
+      this.papiState = this.runway.update(dt, this.elapsed, this.flight.pos, this.windX);
       this.flight.update(
         dt,
         this.camera,
-        (reason) => this.triggerCheckpointRetry(reason),
-        () => this.triggerCheckpointRetry("Fuel Depleted"),
-        this.windX
+        (reason) => this.triggerCheckpointRetry(reason, true),
+        () => this.triggerCheckpointRetry("Fuel Depleted", false),
+        this.windX,
+        {
+          runway: this.runway,
+          allowSafeLanding: isL12,
+          onSafeReset: (tip) => {
+            const txt = document.getElementById("juniper-text");
+            if (txt) txt.textContent = tip;
+            this.sound.speak(tip);
+            this.flight.placeAt(RUNWAY.x, 56, 1010, 0, 100);
+            this.flight.throttle = 0.36;
+            this.flight.speed = 54;
+          },
+          onTouchdown: (td) => {
+            this.showTouchdownToast(td);
+            this.updateActionButtons();
+            if (isL12) {
+              this.lessonSub.landed = true;
+              const txt = document.getElementById("juniper-text");
+              if (txt) txt.textContent = `${td.grade} touchdown! Now tap BRAKE (B) or pull throttle to 0% to roll to a full stop!`;
+            }
+          },
+          onFullStop: (td) => {
+            if (isL12) {
+              this.lessonSub.stopped = true;
+            } else if (this.isRtbMode) {
+              this.isRtbMode = false;
+              this.lastRtbGrade = td;
+              this.runway.setApproachGuidesVisible(false);
+              SaveStore.recordLandingBonus(this.currentStage.id, td.grade);
+              this.sound.successFanfare();
+              this.showResults();
+            }
+          },
+        }
       );
+      this.crashFx.updateWingtipVapor(dt, this.flight, this.resolvedQuality);
 
       if (this.state === "playing") {
         const rState = this.radar.update(dt, this.elapsed, this.flight.pos, () => {
@@ -1313,7 +1560,7 @@ class LanternLightGame {
         }
         if (c2.tunnelCrash) this.triggerCheckpointRetry("Ice Tunnel Wall Impact");
         if (c2.spireCrash) this.triggerCheckpointRetry("Ice Spire Impact");
-        if (c2.avalancheCaught) this.triggerCheckpointRetry("Overtaken by Avalanche");
+        if (c2.avalancheCaught) this.triggerCheckpointRetry("Overtaken by Avalanche", false);
         this.avalancheTimeLeft = c2.avalancheTimeLeft;
         this.avalancheDist = c2.avalancheDist;
 
@@ -1340,7 +1587,7 @@ class LanternLightGame {
 
         if (this.currentStage.id === "training") {
           this.updateTraining(dt, rState);
-        } else if (this.state === "playing") {
+        } else if (this.state === "playing" && !this.isRtbMode && !this.currentStage.isFreeFlight) {
           const target = this.getCurrentTargetPos();
           const horizDist = Math.hypot(this.flight.pos.x - target.x, this.flight.pos.z - target.z);
           const clue = this.stageClues[this.clueIndex];
@@ -1361,6 +1608,16 @@ class LanternLightGame {
         }
 
         this.updateHUD(rState);
+      }
+    } else if (this.state === "crashing") {
+      const done = this.crashFx.update(dt, this.terrain, this.camera);
+      if (done) {
+        this.state = "retrying";
+        this.retryTimer = 1.35;
+        const rt = document.getElementById("retry-title");
+        if (rt) rt.textContent = "Kestrel 1 down – pilot safe!";
+        document.getElementById("retry-reason").textContent = `${this.pendingCrashReason} · Returning to last checkpoint...`;
+        document.getElementById("retry-banner")?.classList.remove("hidden");
       }
     } else if (this.state === "retrying") {
       this.retryTimer -= dt;

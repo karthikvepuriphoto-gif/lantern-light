@@ -103,4 +103,16 @@ export class SoundEngine {
       }
     } catch (_) {}
   }
+
+  crashBoom() {
+    this.tone(95, 0.42, "sawtooth", 0.14);
+    setTimeout(() => this.tone(58, 0.5, "triangle", 0.12), 70);
+    setTimeout(() => this.tone(520, 0.12, "sine", 0.06), 220); // canopy pop
+  }
+
+  touchdownChime() {
+    this.tone(523.25, 0.11, "sine", 0.07);
+    setTimeout(() => this.tone(659.25, 0.14, "sine", 0.07), 100);
+    setTimeout(() => this.tone(783.99, 0.2, "sine", 0.08), 210);
+  }
 }
